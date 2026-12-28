@@ -836,7 +836,7 @@ async function runCustomModelRequest(res, primary, originalBody, isStream, allMo
                                 method: 'POST',
                                 headers,
                                 rejectUnauthorized: !model.allowUnauthorized,
-                                ...(freshSocket ? { agent: false } : {}),
+                                ...(freshSocket && process.env.NODE_USE_ENV_PROXY !== '1' ? { agent: false } : {}),
                             }, (resMsg) => {
                                 activeUpstreamRes = resMsg;
                                 resolve(resMsg);
