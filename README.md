@@ -34,7 +34,8 @@
 | **Electron `net.fetch` 传输** | 主进程官方流量统一走 Chromium 原生 `net.fetch`（HTTP/2、BoringSSL 与系统代理栈），非 Electron / 测试环境自动回退 `globalThis.fetch`；控制与元数据接口走**零缓冲纯流式透传**。 |
 | **启动韧性与流式超时** | 控制接口使用 15s / 20s 有界超时与退避重试，实验配置接口内置**内存缓存兜底**，防止瞬时 `502` 影响插件加载；官方生成流保留 300s 空闲超时，仅在首包前连接错误时重试一次，不在超时后重复提交非幂等请求。 |
 | **可视化设置面板** | 在 Antigravity 设置页「Models & Usage」内嵌控制台（`已选模型与思考等级` + `提供方与密钥`），模型配置原子写入 `~/.gemini/antigravity/hermes_models.yaml`，API 密钥隔离存入 `~/.gemini/antigravity/.env`，支持行内改名与一键恢复默认显示名。 |
-| **角色解锁与会话路由** | 在原生 `Orchestrator` / `Executor` 选择器中解锁内置与自选模型；支持子代理（Subagent）跨模型路由与 `x-opencode-session` 按会话路由请求头（兼容 OpenCode Go 网关）。 |
+| **角色解锁与会话路由** | 在原生 `Orchestrator` / `Executor` 选择器中解锁内置与自选模型；支持 `x-opencode-session` 按会话路由请求头（兼容 OpenCode Go 网关）。 |
+| **子代理按档位路由** | 在设置页为 `inherit / flash_lite / flash / pro` 四个内置档位单独指定接管模型（支持**官方模型**与**自定义模型**）及思考档位（`Low / Medium / High / XHigh / Max`）；每档独立提供**浏览器保持原生**开关（选「跟随原生」时自动禁用，保护看图任务），目标模型失效或被禁用时自动回退原生。 |
 | **事务化部署与体检** | 提供只读预检（`--check`）、事务化部署、无损还原（`--restore`）以及 `doctor` 环境体检，仅注入白名单模块，默认不改 `language_server.exe`。 |
 
 ## 快速上手
@@ -56,9 +57,10 @@
    node scripts/deploy.mjs
    ```
    > 若自定义模型未出现在原生列表中，再使用可选参数 `node scripts/deploy.mjs --patch-language-server`。
-3. **配置自定义模型**
+3. **配置自定义模型与子代理路由**
    - 重新打开 Antigravity，进入 **设置 → Models & Usage**；
-   - 添加服务商 API Key 与地址，探测并勾选需要的模型与思考等级，保存后即可在模型选择器中直接使用。
+   - 添加服务商 API Key 与地址，探测并勾选需要的模型与思考等级，保存后即可在模型选择器中直接使用；
+   - 按需在「子代理按档位路由」卡片中为 `inherit / flash_lite / flash / pro` 独立选择接管模型、思考档位与「浏览器保持原生」开关，保存后对新派发的子代理立即生效，无需重启。
 4. **健康检查与还原**
    ```powershell
    # 查看构建产物、模型配置、本地代理与传输栈状态
