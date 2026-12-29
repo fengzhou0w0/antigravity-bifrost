@@ -1209,7 +1209,7 @@ window.addEventListener('DOMContentLoaded', () => {
         if (res?.success && res.subagentRouting) {
           const saved = cloneConfig(res.subagentRouting);
           lastSaved = saved;
-          if (lastStatus) lastStatus.subagentRouting = saved;
+          if (lastStatus) lastStatus.subagentRouting = cloneConfig(saved);
           if (res.status) lastStatus = res.status;
           for (const r of rows) {
             if (r.staleOption && `${STALE_PREFIX}${saved.tiers[r.key].model}` !== r.staleOption.value) {

@@ -1195,7 +1195,7 @@ function saveSubagentRoutingConfig(dataDirectory, input) {
             exemptBrowser: typeof incoming?.exemptBrowser === 'boolean' ? incoming.exemptBrowser : currentRule.exemptBrowser,
         };
         next.tiers[key] = merged;
-        if (merged.model || merged.exemptBrowser !== true) {
+        if (merged.model) {
             yamlTiers[key] = {
                 model: merged.model,
                 exempt_browser: merged.exemptBrowser,

@@ -965,7 +965,7 @@ window.addEventListener('DOMContentLoaded', () => {
                     const saved = cloneConfig(res.subagentRouting);
                     lastSaved = saved;
                     if (lastStatus)
-                        lastStatus.subagentRouting = saved;
+                        lastStatus.subagentRouting = cloneConfig(saved);
                     if (res.status)
                         lastStatus = res.status;
                     for (const r of rows) {

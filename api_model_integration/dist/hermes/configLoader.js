@@ -763,7 +763,7 @@ function loadHermesModels(dataDirectory) {
             models,
             redactedModels,
             warnings,
-            subagentRouting: { ...exports.DEFAULT_SUBAGENT_ROUTING_CONFIG },
+            subagentRouting: createDefaultSubagentRoutingConfig(),
         });
     }
     let doc;
@@ -783,7 +783,7 @@ function loadHermesModels(dataDirectory) {
             models,
             redactedModels,
             warnings,
-            subagentRouting: { ...exports.DEFAULT_SUBAGENT_ROUTING_CONFIG },
+            subagentRouting: createDefaultSubagentRoutingConfig(),
         };
     }
     const seenNames = new Set();

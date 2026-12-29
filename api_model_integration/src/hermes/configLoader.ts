@@ -918,7 +918,7 @@ export function loadHermesModels(dataDirectory: string): HermesConfigSnapshot {
       models,
       redactedModels,
       warnings,
-      subagentRouting: { ...DEFAULT_SUBAGENT_ROUTING_CONFIG },
+      subagentRouting: createDefaultSubagentRoutingConfig(),
     });
   }
 
@@ -938,7 +938,7 @@ export function loadHermesModels(dataDirectory: string): HermesConfigSnapshot {
       models,
       redactedModels,
       warnings,
-      subagentRouting: { ...DEFAULT_SUBAGENT_ROUTING_CONFIG },
+      subagentRouting: createDefaultSubagentRoutingConfig(),
     };
   }
 

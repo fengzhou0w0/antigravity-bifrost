@@ -118,9 +118,10 @@ describe('subagent_routing YAML config', () => {
       },
     });
 
-    // When legacy override_tiers was false, only inherit is migrated.
+    // When legacy override_tiers was false, only inherit is migrated (use a fresh dir to avoid same-mtime cache hit).
+    const dirInheritOnly = makeTempDir();
     fs.writeFileSync(
-      path.join(dir, 'hermes_models.yaml'),
+      path.join(dirInheritOnly, 'hermes_models.yaml'),
       [
         'subagent_routing:',
         '  default_model: models/hermes/custom/glm-5.4@medium',
@@ -130,7 +131,7 @@ describe('subagent_routing YAML config', () => {
       ].join('\n'),
       'utf8',
     );
-    const snapInheritOnly = loadHermesModels(dir);
+    const snapInheritOnly = loadHermesModels(dirInheritOnly);
     expect(snapInheritOnly.subagentRouting).toEqual({
       tiers: {
         inherit: { model: 'models/hermes/custom/glm-5.4@medium', exemptBrowser: true },
@@ -139,6 +140,23 @@ describe('subagent_routing YAML config', () => {
         pro: { model: '', exemptBrowser: true },
       },
     });
+  });
+
+  it('removes subagent_routing from YAML when all tier models are cleared even if exemptBrowser was false', () => {
+    const dir = makeTempDir();
+    saveSubagentRoutingConfig(dir, {
+      tiers: {
+        flash: { model: 'native:gemini-helium-medium', exemptBrowser: false },
+      },
+    });
+    expect(fs.readFileSync(path.join(dir, 'hermes_models.yaml'), 'utf8')).toContain('subagent_routing');
+
+    saveSubagentRoutingConfig(dir, {
+      tiers: {
+        flash: { model: '', exemptBrowser: false },
+      },
+    });
+    expect(fs.readFileSync(path.join(dir, 'hermes_models.yaml'), 'utf8')).not.toContain('subagent_routing');
   });
 });
 
