@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "bifrost": {
+      "command": "node",
+      "args": ["${PLUGIN_ROOT}/plugin/mcp-server.mjs", "--data-dir=${PLUGIN_DATA}"]
+    }
+  }
+}

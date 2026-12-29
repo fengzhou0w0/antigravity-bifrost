@@ -1,0 +1,14 @@
+{
+  "name": "antigravity-bifrost",
+  "displayName": "AGY Bifrost",
+  "description": "面向 Antigravity 桌面端的自定义模型桥接与运维控制台：管理多协议第三方模型、思考档位、Orchestrator/Executor 角色、子代理四档路由，并支持一键体检、拉取更新与重启部署。",
+  "version": "2.43.1",
+  "logo": "assets/logo.svg",
+  "repository": "https://github.com/fengzhou0w0/antigravity-bifrost",
+  "homepage": "https://github.com/fengzhou0w0/antigravity-bifrost",
+  "suggestedPrompts": [
+    "打开 AGY Bifrost 控制面板",
+    "检查 AGY Bifrost 补丁与代理健康状态",
+    "查看当前自定义模型与子代理四档路由配置"
+  ]
+}
