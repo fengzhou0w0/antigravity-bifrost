@@ -506,7 +506,7 @@ describe('Cloud Code /v1internal:listExperiments proxy boundary', () => {
     expect(fs.readdirSync(proxy.directory).filter((name) => name.startsWith('custom_model_identities'))).toEqual([]);
   });
 
-  it('appends exact catalog IDs for opted-in roles only on the same cloudCodeRouting route', async () => {
+  it('appends exact catalog IDs for opted-in roles on the default Cloud Code route', async () => {
     const upstreamExperiments = {
       experimentIds: ['9001'],
       flags: [
