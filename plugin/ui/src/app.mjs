@@ -146,6 +146,9 @@ function maskBaseUrl(rawUrl) {
   if (!s) return '未配置';
   try {
     const u = new URL(s);
+    if (u.protocol !== 'http:' && u.protocol !== 'https:') {
+      return s.length > 10 ? `${s.slice(0, 4)}***` : '***';
+    }
     const host = u.hostname;
     let maskedHost = host;
     if (host.startsWith('[') && host.endsWith(']')) {
@@ -544,14 +547,26 @@ function renderModels(root) {
             if (nextSet.has(lv)) nextSet.delete(lv);
             else nextSet.add(lv);
             const nextLevels = THINKING_KEYS.filter((k) => nextSet.has(k));
+            const payload =
+              nextLevels.length === 0
+                ? { scopeKey: g.scopeKey, modelKey: g.modelKey, isCustom: g.isCustom, thinkingMode: 'off' }
+                : nextLevels.length === 1
+                  ? {
+                      scopeKey: g.scopeKey,
+                      modelKey: g.modelKey,
+                      isCustom: g.isCustom,
+                      thinkingMode: 'fixed',
+                      fixedEffort: nextLevels[0],
+                    }
+                  : {
+                      scopeKey: g.scopeKey,
+                      modelKey: g.modelKey,
+                      isCustom: g.isCustom,
+                      thinkingMode: 'multi',
+                      thinkingLevels: nextLevels,
+                    };
             try {
-              const res = await callTool('bifrost_update_model_thinking', {
-                scopeKey: g.scopeKey,
-                modelKey: g.modelKey,
-                isCustom: g.isCustom,
-                thinkingMode: nextLevels.length ? 'multi' : 'off',
-                thinkingLevels: nextLevels,
-              });
+              const res = await callTool('bifrost_update_model_thinking', payload);
               applyDashboard(res?.dashboard);
               showToast('已更新思考档位', 'ok');
             } catch (err) {
@@ -749,7 +764,7 @@ function renderProviders(root) {
         const urlIn = el('input', 'bf-input bf-grow');
         urlIn.type = revealed ? 'text' : 'password';
         urlIn.placeholder = p.defaultBaseUrl ? `默认：${maskBaseUrl(p.defaultBaseUrl)}` : 'Base URL';
-        urlIn.value = p.baseUrl || '';
+        urlIn.value = revealed ? p.baseUrl || '' : '';
         urlIn.hidden = !revealed;
 
         const modeSel = el('select', 'bf-select');
