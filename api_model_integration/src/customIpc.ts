@@ -25,6 +25,7 @@ import { discoverProviderModels } from './hermes/modelDiscovery';
 import { canonicalApiMode, type HermesApiMode } from './hermes/providerRegistry';
 import type { OrchestratorRoleIds } from './proxy/modelCatalog';
 import { nativeCatalogCapabilities, nativeModelExperiments } from './proxy/modelUtils';
+import { readNativeSubagentModelGroups } from './proxy/subagentModels';
 
 export interface LiveRefreshResult {
   attempted: boolean;
@@ -1048,6 +1049,7 @@ function buildStatusResponse(dataDirectory: string) {
     warnings: payload.warnings,
     slotUsage: payload.slotUsage,
     subagentRouting: getSubagentRoutingConfig(dataDirectory),
+    nativeSubagentModels: readNativeSubagentModelGroups(dataDirectory),
   };
 }
 

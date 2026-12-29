@@ -173,7 +173,11 @@ import { invalidateHermesModelsCache, loadHermesModels, type HermesConfigSnapsho
 import { runCustomModelRequest, getProxyMetrics, stopCustomRequests } from './proxy/customRequest';
 import { getRequiredProxyPort, listenProxy } from './proxy/listen';
 import { subagentRouting, SubagentRoutingError } from './proxy/subagentRouting';
-import { resolveConfiguredSubagentModel } from './proxy/subagentModels';
+import {
+  parseNativeSubagentModelId,
+  resolveConfiguredSubagentModel,
+  resolveSubagentModelTarget,
+} from './proxy/subagentModels';
 import { authenticatedGoogleFileUrl, guardLoopbackRequest, languageServerModelsUrl } from './proxy/loopbackSecurity';
 import { forwardNativeGeneration, NativeSubagentRouting } from './proxy/nativeSubagentResponse';
 
@@ -1786,13 +1790,18 @@ function handleRequest(req: http.IncomingMessage, res: http.ServerResponse): voi
             actualGeminiBody.labels = reqJson.labels as Record<string, unknown>;
           const prepared = subagentRouting.prepareRequest(
             actualGeminiBody,
-            (selector) => resolveConfiguredSubagentModel(customModels, selector)?.name,
+            (selector) => resolveSubagentModelTarget(customModels, selector),
           );
           const subagentPolicy = loadSubagentRoutingPolicy();
           if (subagentPolicy) prepared.context.policy = subagentPolicy;
-          const matchedCustomModel = prepared.modelName
-            ? resolveConfiguredSubagentModel(customModels, prepared.modelName)
-            : matchCustomModel(customModels, modelName, modelId);
+          const routedNativeModelId = prepared.modelName
+            ? parseNativeSubagentModelId(prepared.modelName)
+            : undefined;
+          const matchedCustomModel = routedNativeModelId
+            ? undefined
+            : prepared.modelName
+              ? resolveConfiguredSubagentModel(customModels, prepared.modelName)
+              : matchCustomModel(customModels, modelName, modelId);
           if (matchedCustomModel) {
             log.info(
               `[Proxy] Intercepting Cloud Code generation for custom model: ${modelName} => ${matchedCustomModel.displayName}`,
@@ -1817,12 +1826,23 @@ function handleRequest(req: http.IncomingMessage, res: http.ServerResponse): voi
           }
           // Restore history and expose custom subagent selectors to native parents,
           // preserving the original placement of Cloud Code envelope metadata.
-          const nativeBody = {
+          const nativeBody: Record<string, unknown> = {
             ...((reqJson.request || reqJson) as Record<string, unknown>),
             contents: prepared.body.contents,
             tools: prepared.body.tools,
           };
-          const forwarded = reqJson.request ? { ...reqJson, request: nativeBody } : { ...reqJson, ...nativeBody };
+          if (routedNativeModelId && reqJson.request && typeof nativeBody.model === 'string') {
+            nativeBody.model = routedNativeModelId;
+          }
+          const forwarded: Record<string, unknown> = reqJson.request
+            ? { ...reqJson, request: nativeBody }
+            : { ...reqJson, ...nativeBody };
+          if (routedNativeModelId) {
+            log.info(
+              `[Proxy] Routing subagent Cloud Code generation to official model: ${modelName} => ${routedNativeModelId}`,
+            );
+            forwarded.model = routedNativeModelId;
+          }
           proxyToGoogle(
             req,
             res,
@@ -1830,7 +1850,7 @@ function handleRequest(req: http.IncomingMessage, res: http.ServerResponse): voi
             hasSubagentTool(actualGeminiBody)
               ? {
                   context: prepared.context,
-                  resolve: (selector) => resolveConfiguredSubagentModel(customModels, selector)?.name,
+                  resolve: (selector) => resolveSubagentModelTarget(customModels, selector),
                 }
               : undefined,
           );
@@ -1870,13 +1890,18 @@ function handleRequest(req: http.IncomingMessage, res: http.ServerResponse): voi
         const geminiBody = JSON.parse(bodyStr) as GeminiRequestBody;
         const prepared = subagentRouting.prepareRequest(
           geminiBody,
-          (selector) => resolveConfiguredSubagentModel(customModels, selector)?.name,
+          (selector) => resolveSubagentModelTarget(customModels, selector),
         );
         const subagentPolicy = loadSubagentRoutingPolicy();
         if (subagentPolicy) prepared.context.policy = subagentPolicy;
-        const matchedCustomModel = prepared.modelName
-          ? resolveConfiguredSubagentModel(customModels, prepared.modelName)
-          : matchCustomModel(customModels, matchedModelName);
+        const routedNativeModelId = prepared.modelName
+          ? parseNativeSubagentModelId(prepared.modelName)
+          : undefined;
+        const matchedCustomModel = routedNativeModelId
+          ? undefined
+          : prepared.modelName
+            ? resolveConfiguredSubagentModel(customModels, prepared.modelName)
+            : matchCustomModel(customModels, matchedModelName);
         if (matchedCustomModel) {
           resolveFileData(
             prepared.body as GeminiRequestBody,
@@ -1894,6 +1919,15 @@ function handleRequest(req: http.IncomingMessage, res: http.ServerResponse): voi
           });
           return;
         }
+        if (routedNativeModelId) {
+          log.info(
+            `[Proxy] Routing subagent Gemini generation to official model: ${matchedModelName} => ${routedNativeModelId}`,
+          );
+          req.url = req.url!.replace(
+            /(\/(?:v1|v1beta)\/)models\/[^:]+(:(?:streamGenerateContent|generateContent))/,
+            `$1models/${encodeURIComponent(routedNativeModelId)}$2`,
+          );
+        }
         proxyToGoogle(
           req,
           res,
@@ -1901,7 +1935,7 @@ function handleRequest(req: http.IncomingMessage, res: http.ServerResponse): voi
           hasSubagentTool(geminiBody)
             ? {
                 context: prepared.context,
-                resolve: (selector) => resolveConfiguredSubagentModel(customModels, selector)?.name,
+                resolve: (selector) => resolveSubagentModelTarget(customModels, selector),
               }
             : undefined,
         );

@@ -5,6 +5,11 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { loadHermesModels } from '../hermes/configLoader';
 import { getSubagentRoutingConfig, saveSubagentRoutingConfig } from '../hermes/configWriter';
 import { SubagentRoutingBridge, type SubagentRoutingPolicy } from '../proxy/subagentRouting';
+import {
+  extractNativeSubagentModelGroups,
+  parseNativeSubagentModelId,
+  resolveSubagentModelTarget,
+} from '../proxy/subagentModels';
 
 const tempDirs: string[] = [];
 
@@ -179,5 +184,109 @@ describe('SubagentRoutingBridge policy enforcement', () => {
       exemptBrowser: true,
     });
     expect(String(explicit.Prompt)).toContain('[antigravity-subagent-route:');
+  });
+
+  it('routes flash subagents to native:<id> official models and resolves them on child requests', () => {
+    const bridge = new SubagentRoutingBridge();
+    const resolveWithNative = (selector: string) =>
+      parseNativeSubagentModelId(selector) ? `native:${parseNativeSubagentModelId(selector)}` : resolve(selector);
+
+    const parentPrepared = bridge.prepareRequest(
+      {
+        labels: { cascade_id: 'conv-parent-native' },
+        contents: [{ role: 'user', parts: [{ text: 'spawn a child' }] }],
+        tools: [{ functionDeclarations: [{ name: 'invoke_subagent', parameters: { type: 'object' } }] }],
+      },
+      resolveWithNative,
+    );
+    parentPrepared.context.policy = {
+      defaultModel: 'native:gemini-helium-medium',
+      overrideTiers: true,
+      exemptBrowser: true,
+    };
+
+    const rewritten = bridge.rewriteResponse(
+      makeSubagentResponse('flash', 'research', 'Check files'),
+      parentPrepared.context,
+      resolveWithNative,
+    );
+    const callArgs = (
+      (rewritten.candidates as Array<{ content: { parts: Array<{ functionCall: { args: Record<string, unknown> } }> } }>)[0]
+        .content.parts[0].functionCall.args
+    );
+    expect(callArgs.Model).toBe('inherit');
+    expect(String(callArgs.Prompt)).toContain('[antigravity-subagent-route:');
+
+    const childPrepared = bridge.prepareRequest(
+      {
+        labels: { cascade_id: 'conv-child-native' },
+        contents: [{ role: 'user', parts: [{ text: String(callArgs.Prompt) }] }],
+      },
+      resolveWithNative,
+    );
+    expect(childPrepared.modelName).toBe('native:gemini-helium-medium');
+    expect(childPrepared.body.contents?.[0]?.parts?.[0]?.text).not.toContain('[antigravity-subagent-route:');
+  });
+});
+
+describe('official subagent model helpers', () => {
+  it('validates native:<id> selectors and falls back to custom model resolution', () => {
+    expect(parseNativeSubagentModelId('native:gemini-helium-medium')).toBe('gemini-helium-medium');
+    expect(parseNativeSubagentModelId('native:bad model/id')).toBeUndefined();
+    expect(parseNativeSubagentModelId('native:')).toBeUndefined();
+    expect(parseNativeSubagentModelId('gemini-helium-medium')).toBeUndefined();
+
+    const customModels = [
+      {
+        name: 'models/hermes/custom/glm-5.4@medium',
+        displayName: 'GLM 5.4 (Medium)',
+        externalModelName: 'glm-5.4',
+        provider: 'custom',
+        apiUrl: 'https://example.com/v1',
+        enabled: true,
+      },
+    ];
+    expect(resolveSubagentModelTarget(customModels as never[], 'native:gemini-helium-high')).toBe(
+      'native:gemini-helium-high',
+    );
+    expect(resolveSubagentModelTarget(customModels as never[], 'models/hermes/custom/glm-5.4@medium')).toBe(
+      'models/hermes/custom/glm-5.4@medium',
+    );
+    expect(resolveSubagentModelTarget(customModels as never[], 'native:invalid/id')).toBeUndefined();
+  });
+
+  it('extracts, filters, deduplicates (-tiered), and sorts official model families', () => {
+    const groups = extractNativeSubagentModelGroups({
+      models: {
+        'gemini-helium-tiered-high': { displayName: 'Gemini Helium (High)', recommended: true },
+        'gemini-helium-high': { displayName: 'Gemini Helium (High)', recommended: true },
+        'gemini-helium-low': { displayName: 'Gemini Helium (Low)', recommended: true },
+        'gemini-helium-xhigh': { displayName: 'Gemini Helium (XHigh)', recommended: true },
+        'gemini-helium-medium': { displayName: 'Gemini Helium (Medium)', recommended: true },
+        'gemini-3-flash': { displayName: 'Gemini 3 Flash', recommended: false },
+        'gemini-2.5-flash': { displayName: 'Gemini 3.5 Flash Lite', recommended: true },
+        'gemini-3.5-flash-lite': { displayName: 'Gemini 3.5 Flash Lite', recommended: true },
+        'gemini-3.1-flash-image': { displayName: 'Gemini 3.1 Flash Image', recommended: false },
+        'gemini-nano-banana-3': { displayName: 'Nano Banana 3', recommended: false },
+        'gemini-pro-orchestrator': { displayName: 'Orchestrator (Carbon)', recommended: true },
+        'gemini-flash-worker-agy': { displayName: 'Gemini Helium (Orchestrator)', recommended: false },
+        'tab_flash_lite_preview': { displayName: 'Tab Preview', recommended: false },
+        'empty-display': { displayName: '', recommended: true },
+      },
+    });
+
+    expect(groups.map((g) => g.familyLabel)).toEqual([
+      'Gemini 3.5 Flash Lite',
+      'Gemini Helium',
+      'Gemini 3 Flash',
+    ]);
+    const helium = groups.find((g) => g.familyLabel === 'Gemini Helium')!;
+    expect(helium.levels.map((l) => l.value)).toEqual([
+      'native:gemini-helium-low',
+      'native:gemini-helium-medium',
+      'native:gemini-helium-high',
+      'native:gemini-helium-xhigh',
+    ]);
+    expect(helium.levels.map((l) => l.levelLabel)).toEqual(['Low', 'Medium', 'High', 'XHigh']);
   });
 });

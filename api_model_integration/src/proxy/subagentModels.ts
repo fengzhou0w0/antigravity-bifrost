@@ -1,7 +1,143 @@
+import * as fs from 'node:fs';
+import * as path from 'node:path';
 import type { CustomModel } from '../proxy';
 import { catalogModelSlug, legacyLocalModelSlug, localModelSlug } from './modelCatalog';
 
+export const NATIVE_SUBAGENT_MODEL_PREFIX = 'native:';
+
+export interface SubagentModelLevelOption {
+  value: string;
+  levelKey: string;
+  levelLabel: string;
+  displayName: string;
+}
+
+export interface NativeSubagentModelGroup {
+  familyKey: string;
+  familyLabel: string;
+  levels: SubagentModelLevelOption[];
+}
+
+const LEVEL_ORDER = ['default', 'low', 'medium', 'high', 'xhigh', 'max'];
+const LEVEL_LABELS: Record<string, string> = {
+  default: '默认',
+  low: 'Low',
+  medium: 'Medium',
+  high: 'High',
+  xhigh: 'XHigh',
+  max: 'Max',
+};
+const LEVEL_SUFFIX_RE = /^(.*?)\s*\((Low|Medium|High|XHigh|Max)\)\s*$/i;
+const NATIVE_MODEL_ID_RE = /^[a-zA-Z0-9._-]+$/;
+
 const lastSegment = (value: string) => value.slice(value.lastIndexOf('/') + 1);
+
+/** Parse a `native:<catalogModelId>` subagent selector, returning the bare official model ID if valid. */
+export function parseNativeSubagentModelId(selector: string): string | undefined {
+  if (typeof selector !== 'string') return undefined;
+  const trimmed = selector.trim();
+  if (!trimmed.startsWith(NATIVE_SUBAGENT_MODEL_PREFIX)) return undefined;
+  const id = trimmed.slice(NATIVE_SUBAGENT_MODEL_PREFIX.length).trim();
+  if (!id || !NATIVE_MODEL_ID_RE.test(id)) return undefined;
+  return id;
+}
+
+/** Resolve either a `native:<id>` official model target or an enabled configured custom model. */
+export function resolveSubagentModelTarget(models: CustomModel[], selector: string): string | undefined {
+  const nativeId = parseNativeSubagentModelId(selector);
+  if (nativeId) return `${NATIVE_SUBAGENT_MODEL_PREFIX}${nativeId}`;
+  return resolveConfiguredSubagentModel(models, selector)?.name;
+}
+
+/** Parse official catalog entries into deduplicated model families with sorted thinking levels. */
+export function extractNativeSubagentModelGroups(catalog: unknown): NativeSubagentModelGroup[] {
+  if (!catalog || typeof catalog !== 'object' || Array.isArray(catalog)) return [];
+  const root = catalog as Record<string, unknown>;
+  const nestedCatalog =
+    root.catalog && typeof root.catalog === 'object' && !Array.isArray(root.catalog)
+      ? (root.catalog as Record<string, unknown>)
+      : undefined;
+  const rawModels = root.models ?? nestedCatalog?.models;
+  if (!rawModels || typeof rawModels !== 'object' || Array.isArray(rawModels)) return [];
+
+  interface FamilyBucket {
+    familyKey: string;
+    familyLabel: string;
+    recommended: boolean;
+    levels: Map<string, { option: SubagentModelLevelOption; isTiered: boolean }>;
+  }
+
+  const families = new Map<string, FamilyBucket>();
+  for (const [id, entry] of Object.entries(rawModels as Record<string, unknown>)) {
+    if (!entry || typeof entry !== 'object' || Array.isArray(entry)) continue;
+    if (!NATIVE_MODEL_ID_RE.test(id)) continue;
+    const record = entry as Record<string, unknown>;
+    const displayName = typeof record.displayName === 'string' ? record.displayName.trim() : '';
+    if (!displayName) continue;
+    if (id.startsWith('tab_')) continue;
+    if (/image|nano-banana/i.test(id)) continue;
+    if (id.startsWith('gemini-pro-orchestrator') || id === 'gemini-flash-worker-agy') continue;
+    if (id.startsWith('gemini-2.5-')) continue;
+    if (displayName.includes('(Orchestrator)') || displayName.startsWith('Orchestrator (')) continue;
+
+    const match = LEVEL_SUFFIX_RE.exec(displayName);
+    const familyLabel = match ? match[1].trim() : displayName;
+    if (!familyLabel) continue;
+    const levelKey = match ? match[2].toLowerCase() : 'default';
+    const levelLabel = LEVEL_LABELS[levelKey] ?? '默认';
+    const isTiered = id.includes('-tiered');
+    const recommended = Boolean(record.recommended);
+
+    let bucket = families.get(familyLabel);
+    if (!bucket) {
+      bucket = {
+        familyKey: `native:${familyLabel.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '')}`,
+        familyLabel,
+        recommended,
+        levels: new Map(),
+      };
+      families.set(familyLabel, bucket);
+    } else if (recommended) {
+      bucket.recommended = true;
+    }
+
+    const option: SubagentModelLevelOption = {
+      value: `${NATIVE_SUBAGENT_MODEL_PREFIX}${id}`,
+      levelKey,
+      levelLabel,
+      displayName,
+    };
+    const existing = bucket.levels.get(levelKey);
+    if (!existing || (existing.isTiered && !isTiered)) {
+      bucket.levels.set(levelKey, { option, isTiered });
+    }
+  }
+
+  return [...families.values()]
+    .sort((a, b) => {
+      if (a.recommended !== b.recommended) return a.recommended ? -1 : 1;
+      return a.familyLabel.localeCompare(b.familyLabel);
+    })
+    .map((bucket) => ({
+      familyKey: bucket.familyKey,
+      familyLabel: bucket.familyLabel,
+      levels: [...bucket.levels.values()]
+        .map((item) => item.option)
+        .sort((a, b) => LEVEL_ORDER.indexOf(a.levelKey) - LEVEL_ORDER.indexOf(b.levelKey)),
+    }));
+}
+
+/** Load and parse deduplicated official model families from `last_native_catalog.json`. */
+export function readNativeSubagentModelGroups(dataDirectory: string): NativeSubagentModelGroup[] {
+  try {
+    const cachePath = path.join(dataDirectory, 'last_native_catalog.json');
+    if (!fs.existsSync(cachePath)) return [];
+    const parsed = JSON.parse(fs.readFileSync(cachePath, 'utf8'));
+    return extractNativeSubagentModelGroups(parsed);
+  } catch {
+    return [];
+  }
+}
 
 /** Resolve saved names first; ambiguous aliases and disabled entries never select another model. */
 export function resolveConfiguredSubagentModel(models: CustomModel[], selector: string): CustomModel | undefined {
