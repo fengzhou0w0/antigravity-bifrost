@@ -8,6 +8,7 @@
     "node": ">=22.12.0"
   },
   "scripts": {
+    "setup": "node plugin/scripts/setup.mjs",
     "build:ui": "node plugin/ui/build.mjs",
     "test:plugin": "node --test plugin/tests/*.test.mjs",
     "install:plugin": "node plugin/scripts/install-plugin.mjs"

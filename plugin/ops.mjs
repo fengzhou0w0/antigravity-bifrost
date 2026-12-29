@@ -21,8 +21,24 @@ export function resolveAntigravityResourcesDir() {
     const candidate = path.join(localAppData, 'Programs', 'antigravity', 'resources');
     if (fs.existsSync(candidate)) return candidate;
   } else if (process.platform === 'darwin') {
-    const candidate = '/Applications/Antigravity.app/Contents/Resources';
-    if (fs.existsSync(candidate)) return candidate;
+    const candidates = [
+      '/Applications/Antigravity.app/Contents/Resources',
+      path.join(os.homedir(), 'Applications', 'Antigravity.app', 'Contents', 'Resources'),
+    ];
+    for (const candidate of candidates) {
+      if (fs.existsSync(candidate)) return candidate;
+    }
+  } else if (process.platform === 'linux') {
+    const candidates = [
+      '/opt/Antigravity/resources',
+      '/opt/antigravity/resources',
+      '/usr/share/antigravity/resources',
+      '/usr/lib/antigravity/resources',
+      path.join(os.homedir(), '.local', 'share', 'antigravity', 'resources'),
+    ];
+    for (const candidate of candidates) {
+      if (fs.existsSync(candidate)) return candidate;
+    }
   }
   return undefined;
 }
@@ -33,8 +49,25 @@ export function resolveAntigravityExecutable() {
     const candidate = path.join(localAppData, 'Programs', 'antigravity', 'Antigravity.exe');
     if (fs.existsSync(candidate)) return candidate;
   } else if (process.platform === 'darwin') {
-    const candidate = '/Applications/Antigravity.app';
-    if (fs.existsSync(candidate)) return candidate;
+    const candidates = [
+      '/Applications/Antigravity.app',
+      path.join(os.homedir(), 'Applications', 'Antigravity.app'),
+    ];
+    for (const candidate of candidates) {
+      if (fs.existsSync(candidate)) return candidate;
+    }
+  } else if (process.platform === 'linux') {
+    const candidates = [
+      '/opt/Antigravity/antigravity',
+      '/opt/antigravity/antigravity',
+      '/usr/share/antigravity/antigravity',
+      '/usr/lib/antigravity/antigravity',
+      '/usr/bin/antigravity',
+      path.join(os.homedir(), '.local', 'share', 'antigravity', 'antigravity'),
+    ];
+    for (const candidate of candidates) {
+      if (fs.existsSync(candidate)) return candidate;
+    }
   }
   return undefined;
 }
@@ -295,6 +328,84 @@ if ($exePath -and (Test-Path $exePath)) {
 `;
 }
 
+function shQuote(value) {
+  return `'${String(value ?? '').replace(/'/g, `'\\''`)}'`;
+}
+
+export function buildPosixHelperScript({ platform, mode, integrationDir, exePath, logPath, resultPath, nodePath }) {
+  const deployFlag = mode === 'restore' ? ' --restore' : '';
+  const quitBlock =
+    platform === 'darwin'
+      ? `osascript -e 'tell application "Antigravity" to quit' >/dev/null 2>&1 || true
+for _i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16; do
+  pgrep -xi "Antigravity" >/dev/null 2>&1 || break
+  sleep 0.5
+done
+pkill -9 -xi "Antigravity" >/dev/null 2>&1 || true`
+      : `pkill -TERM -xi "antigravity" >/dev/null 2>&1 || true
+for _i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16; do
+  pgrep -xi "antigravity" >/dev/null 2>&1 || break
+  sleep 0.5
+done
+pkill -KILL -xi "antigravity" >/dev/null 2>&1 || true`;
+  const relaunchBlock =
+    platform === 'darwin'
+      ? `if [ -n "$EXE_PATH" ] && [ -e "$EXE_PATH" ]; then
+  open -a "$EXE_PATH" >/dev/null 2>&1 || true
+else
+  open -a "Antigravity" >/dev/null 2>&1 || true
+fi`
+      : `if [ -n "$EXE_PATH" ] && [ -x "$EXE_PATH" ]; then
+  nohup "$EXE_PATH" >/dev/null 2>&1 &
+elif command -v antigravity >/dev/null 2>&1; then
+  nohup antigravity >/dev/null 2>&1 &
+fi`;
+
+  return `#!/bin/sh
+set -u
+LOG_PATH=${shQuote(logPath)}
+RESULT_PATH=${shQuote(resultPath)}
+INTEGRATION_DIR=${shQuote(integrationDir)}
+EXE_PATH=${shQuote(exePath || '')}
+NODE_BIN=${shQuote(nodePath)}
+MODE=${shQuote(mode)}
+
+sleep 1.5
+printf '=== AGY Bifrost %s started %s ===\\n' "$MODE" "$(date -u +"%Y-%m-%dT%H:%M:%SZ")" > "$LOG_PATH"
+
+# 1. Gracefully close Antigravity
+${quitBlock}
+sleep 0.5
+
+# 2. Execute deploy / restore
+cd "$INTEGRATION_DIR" || exit 1
+"$NODE_BIN" scripts/deploy.mjs${deployFlag} >> "$LOG_PATH" 2>&1
+EXIT_CODE=$?
+
+# 3. Write structured JSON result via Node (safe against quotes/newlines)
+"$NODE_BIN" -e '
+const fs = require("node:fs");
+const [mode, codeStr, logPath, resultPath] = process.argv.slice(1);
+const exitCode = Number(codeStr) || 0;
+let tail = "";
+try {
+  const lines = fs.readFileSync(logPath, "utf8").split(/\\r?\\n/).filter(Boolean);
+  tail = lines.slice(-3).join(" | ");
+} catch {}
+fs.writeFileSync(resultPath, JSON.stringify({
+  mode,
+  ok: exitCode === 0,
+  exitCode,
+  finishedAt: new Date().toISOString(),
+  message: tail,
+}, null, 2), "utf8");
+' "$MODE" "$EXIT_CODE" "$LOG_PATH" "$RESULT_PATH"
+
+# 4. Relaunch Antigravity
+${relaunchBlock}
+`;
+}
+
 export async function scheduleDetachedPatchOp(repoRoot, mode, options = {}) {
   if (mode !== 'deploy' && mode !== 'restore') {
     return { started: false, error: `不支持的操作模式：${mode}` };
@@ -356,6 +467,23 @@ export async function scheduleDetachedPatchOp(repoRoot, mode, options = {}) {
       ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', scriptPath],
       { detached: true, stdio: 'ignore', windowsHide: true },
     );
+    child.unref();
+    return { started: true, mode, logPath, resultPath };
+  }
+
+  if (process.platform === 'darwin' || process.platform === 'linux') {
+    const scriptPath = path.join(opsDir, 'run-op.sh');
+    const script = buildPosixHelperScript({
+      platform: process.platform,
+      mode,
+      integrationDir,
+      exePath,
+      logPath,
+      resultPath,
+      nodePath: process.execPath,
+    });
+    fs.writeFileSync(scriptPath, script, { encoding: 'utf8', mode: 0o700 });
+    const child = spawn('/bin/sh', [scriptPath], { detached: true, stdio: 'ignore' });
     child.unref();
     return { started: true, mode, logPath, resultPath };
   }

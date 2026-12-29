@@ -51,31 +51,18 @@
 
 ## 快速上手
 
-1. **安装依赖并注册 AGY Bifrost 插件**（要求 **Node.js 22.12+**）
-   ```powershell
-   # 仓库根目录：安装插件依赖、打包单文件面板并链接到 ~/.gemini/config/plugins/antigravity-bifrost
-   npm install
-   npm run build:ui
-   npm run install:plugin
-
-   # 构建底层桥接模块
-   cd api_model_integration
-   npm install
-   npm run build
+1. **一条命令完成安装与插件注册**（支持 Windows / macOS / Linux，要求 **Node.js 22.12+**）
+   ```bash
+   git clone https://github.com/fengzhou0w0/antigravity-bifrost.git
+   cd antigravity-bifrost
+   npm run setup
    ```
-2. **首次只读预检与部署**
-   ```powershell
-   # 先做只读预检，确认当前安装版本兼容
-   node scripts/deploy.mjs --check
-
-   # 完全关闭 Antigravity 后执行首次部署
-   node scripts/deploy.mjs
-   ```
-   > 若自定义模型未出现在原生列表中，再使用可选参数 `node scripts/deploy.mjs --patch-language-server`。
-3. **打开面板开始使用**
-   - 重新打开 Antigravity，打开 **AGY Bifrost** 控制面板；
-   - 在 **提供方与密钥** 配置节点与密钥并启用模型；
-   - 后续更新版本或 Antigravity 自动更新覆盖补丁后，直接在 **总览与运维** 页点击按钮即可自动预检、拉取更新并重启重打。
+   > `npm run setup` 会自动安装根目录与 `api_model_integration` 依赖、编译底层桥接模块、打包控制面板并链接到 `~/.gemini/config/plugins/antigravity-bifrost`。
+2. **在面板内一键部署并开始使用**
+   - 打开（或重启）Antigravity，在侧边栏 `+` 菜单或左侧栏打开 **AGY Bifrost** 面板（也可直接对话说「打开 AGY Bifrost 控制面板」）；
+   - 在 **总览与运维** 点击 **「重新部署并重启」**（会先执行只读预检，通过后由脱离主进程的脚本自动关闭、部署并重新拉起 Antigravity）；
+   - 重启后在 **提供方与密钥** 配置节点与密钥并启用模型，即可在原生界面直接使用。
+   > 若自定义模型未出现在原生列表中，再手动执行可选参数：`cd api_model_integration && node scripts/deploy.mjs --patch-language-server`。
 
 ## 安全与隐私保护
 
@@ -88,6 +75,7 @@
 
 ```powershell
 # 仓库根目录（插件相关）
+npm run setup                     # 一条命令安装双层依赖、构建并注册插件
 npm run build:ui                  # 打包单文件插件面板 plugin/ui/dist/panel.html
 npm run test:plugin               # 运行插件端到端与运维单元测试
 npm run install:plugin            # 将插件链接安装到 ~/.gemini/config/plugins/antigravity-bifrost

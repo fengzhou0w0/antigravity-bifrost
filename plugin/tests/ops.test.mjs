@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { describe, it } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { redactLogLine, runDoctor, scheduleDetachedPatchOp } from '../ops.mjs';
+import { buildPosixHelperScript, redactLogLine, runDoctor, scheduleDetachedPatchOp } from '../ops.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -47,6 +47,35 @@ describe('plugin/ops', () => {
     } finally {
       fs.rmSync(tmp, { recursive: true, force: true });
     }
+  });
+
+  it('builds safe POSIX detached helper scripts for macOS and Linux', () => {
+    const mac = buildPosixHelperScript({
+      platform: 'darwin',
+      mode: 'deploy',
+      integrationDir: "/tmp/o'reilly/api_model_integration",
+      exePath: '/Applications/Antigravity.app',
+      logPath: '/tmp/last-op.log',
+      resultPath: '/tmp/last-op.json',
+      nodePath: '/usr/local/bin/node',
+    });
+    assert.ok(mac.includes(`'/tmp/o'\\''reilly/api_model_integration'`));
+    assert.ok(mac.includes('tell application "Antigravity" to quit'));
+    assert.ok(mac.includes('open -a "$EXE_PATH"'));
+    assert.ok(!mac.includes('scripts/deploy.mjs --restore'));
+
+    const linux = buildPosixHelperScript({
+      platform: 'linux',
+      mode: 'restore',
+      integrationDir: '/opt/bifrost/api_model_integration',
+      exePath: '/opt/Antigravity/antigravity',
+      logPath: '/tmp/last-op.log',
+      resultPath: '/tmp/last-op.json',
+      nodePath: '/usr/bin/node',
+    });
+    assert.ok(linux.includes('pkill -TERM -xi "antigravity"'));
+    assert.ok(linux.includes('scripts/deploy.mjs --restore'));
+    assert.ok(linux.includes('nohup "$EXE_PATH"'));
   });
 });
 
