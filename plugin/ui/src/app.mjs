@@ -22,10 +22,10 @@ const TIER_DEFS = [
   { key: 'pro', label: 'Pro' },
 ];
 const API_MODES = [
-  { value: 'openai_chat', label: 'OpenAI Chat (/chat/completions)' },
+  { value: 'chat_completions', label: 'OpenAI Chat (/chat/completions)' },
   { value: 'codex_responses', label: 'OpenAI Responses (/responses)' },
-  { value: 'anthropic', label: 'Anthropic Messages (/messages)' },
-  { value: 'gemini', label: 'Gemini Native' },
+  { value: 'anthropic_messages', label: 'Anthropic Messages (/messages)' },
+  { value: 'gemini_native', label: 'Gemini Native' },
 ];
 
 const app = new App({ name: 'AGY Bifrost', version: '2.43.1' }, {});
@@ -139,7 +139,11 @@ function updateHeader() {
   }
 }
 
-function groupLogicalModels(models) {
+function groupLogicalModels(models, providers = []) {
+  const providerIsCustom = new Map();
+  for (const p of providers || []) {
+    if (p?.scopeKey) providerIsCustom.set(p.scopeKey, Boolean(p.isCustom));
+  }
   const groups = new Map();
   for (const m of models || []) {
     if (!m?.name) continue;
@@ -154,7 +158,9 @@ function groupLogicalModels(models) {
         key,
         scopeKey,
         modelKey,
-        isCustom: m.source === 'custom' || String(m.provider || '').startsWith('custom'),
+        isCustom: providerIsCustom.has(scopeKey)
+          ? providerIsCustom.get(scopeKey)
+          : m.isCustom === true || m.source === 'custom' || String(m.provider || '').startsWith('custom'),
         provider: m.provider || scopeKey,
         displayName: familyLabel,
         externalModelName: m.externalModelName || modelKey,
@@ -331,7 +337,159 @@ function renderOverview(root) {
 
 function renderModels(root) {
   const d = state.dashboard;
-  const groups = groupLogicalModels(d?.models || []);
+  const groups = groupLogicalModels(d?.models || [], d?.providers || []);
+  const listWrap = el('div', 'bf-main');
+
+  const renderList = () => {
+    listWrap.replaceChildren();
+    if (!groups.length) {
+      listWrap.append(el('div', 'bf-card bf-empty', '当前未启用任何自定义模型。请切换到「提供方与密钥」添加服务商并勾选模型。'));
+      return;
+    }
+
+    const q = state.modelSearch.trim().toLowerCase();
+    const filtered = q
+      ? groups.filter((g) => `${g.displayName} ${g.modelKey} ${g.provider}`.toLowerCase().includes(q))
+      : groups;
+
+    if (!filtered.length) {
+      listWrap.append(el('div', 'bf-card bf-empty', '没有匹配的已启用模型。'));
+      return;
+    }
+
+    for (const g of filtered) {
+      const card = el('div', 'bf-card');
+      const head = el('div', 'bf-card-head');
+      const titleWrap = el('div', 'bf-row');
+      titleWrap.append(el('strong', '', g.displayName));
+      titleWrap.append(el('span', 'bf-badge', g.provider));
+      head.append(titleWrap);
+      head.append(
+        btn(
+          '停用',
+          async () => {
+            try {
+              const res = await callTool('bifrost_toggle_model', {
+                scopeKey: g.scopeKey,
+                modelId: g.modelKey,
+                enabled: false,
+                isCustom: g.isCustom,
+              });
+              applyDashboard(res?.dashboard);
+              showToast(`已停用 ${g.displayName}`, 'ok');
+            } catch (err) {
+              showToast(`停用失败：${err.message}`, 'err');
+            }
+          },
+          'bf-btn bf-btn-danger',
+        ),
+      );
+      card.append(head);
+
+      // Inline rename
+      const renameRow = el('div', 'bf-row');
+      const nameInput = el('input', 'bf-input bf-grow');
+      nameInput.value = g.displayName;
+      nameInput.placeholder = '自定义显示名';
+      renameRow.append(
+        nameInput,
+        btn('改名', async () => {
+          try {
+            const res = await callTool('bifrost_update_model_thinking', {
+              scopeKey: g.scopeKey,
+              modelKey: g.modelKey,
+              isCustom: g.isCustom,
+              displayName: nameInput.value.trim(),
+            });
+            applyDashboard(res?.dashboard);
+            showToast('已更新显示名', 'ok');
+          } catch (err) {
+            showToast(`改名失败：${err.message}`, 'err');
+          }
+        }),
+        btn('恢复默认名', async () => {
+          try {
+            const res = await callTool('bifrost_update_model_thinking', {
+              scopeKey: g.scopeKey,
+              modelKey: g.modelKey,
+              isCustom: g.isCustom,
+              resetDisplayName: true,
+            });
+            applyDashboard(res?.dashboard);
+            showToast('已恢复默认名称', 'ok');
+          } catch (err) {
+            showToast(`操作失败：${err.message}`, 'err');
+          }
+        }),
+      );
+      card.append(renameRow);
+
+      // Thinking levels chips
+      const lvRow = el('div', 'bf-row');
+      lvRow.append(el('span', 'bf-muted', '思考档位：'));
+      const activeSet = new Set(g.thinkingLevels);
+      for (const lv of THINKING_KEYS) {
+        const chip = el('button', `bf-chip ${activeSet.has(lv) ? 'active' : ''}`, LEVEL_LABELS[lv]);
+        chip.type = 'button';
+        chip.addEventListener('click', async () => {
+          const nextSet = new Set(activeSet);
+          if (nextSet.has(lv)) nextSet.delete(lv);
+          else nextSet.add(lv);
+          const nextLevels = THINKING_KEYS.filter((k) => nextSet.has(k));
+          try {
+            const res = await callTool('bifrost_update_model_thinking', {
+              scopeKey: g.scopeKey,
+              modelKey: g.modelKey,
+              isCustom: g.isCustom,
+              thinkingMode: nextLevels.length ? 'multi' : 'off',
+              thinkingLevels: nextLevels,
+            });
+            applyDashboard(res?.dashboard);
+            showToast('已更新思考档位', 'ok');
+          } catch (err) {
+            showToast(`更新思考档位失败：${err.message}`, 'err');
+          }
+        });
+        lvRow.append(chip);
+      }
+      card.append(lvRow);
+
+      // Native Orchestrator / Executor roles
+      const roleRow = el('div', 'bf-row');
+      roleRow.append(el('span', 'bf-muted', '原生角色：'));
+      for (const [roleKey, roleLabel] of [
+        ['orchestrator', 'Orchestrator'],
+        ['executor', 'Executor'],
+      ]) {
+        const lbl = el('label', 'bf-check');
+        const chk = el('input');
+        chk.type = 'checkbox';
+        chk.checked = g.nativeRoles.has(roleKey);
+        chk.addEventListener('change', async () => {
+          const nextRoles = new Set(g.nativeRoles);
+          if (chk.checked) nextRoles.add(roleKey);
+          else nextRoles.delete(roleKey);
+          try {
+            const res = await callTool('bifrost_update_model_thinking', {
+              scopeKey: g.scopeKey,
+              modelKey: g.modelKey,
+              isCustom: g.isCustom,
+              nativeRoles: [...nextRoles],
+            });
+            applyDashboard(res?.dashboard);
+            showToast('已更新原生角色设置', 'ok');
+          } catch (err) {
+            chk.checked = !chk.checked;
+            showToast(`更新失败：${err.message}`, 'err');
+          }
+        });
+        lbl.append(chk, el('span', '', roleLabel));
+        roleRow.append(lbl);
+      }
+      card.append(roleRow);
+      listWrap.append(card);
+    }
+  };
 
   const topBar = el('div', 'bf-row-between');
   const search = el('input', 'bf-input bf-grow');
@@ -340,7 +498,7 @@ function renderModels(root) {
   search.value = state.modelSearch;
   search.addEventListener('input', () => {
     state.modelSearch = search.value;
-    render();
+    renderList();
   });
   topBar.append(
     search,
@@ -354,154 +512,14 @@ function renderModels(root) {
       }
     }),
   );
-  root.append(topBar);
-
-  if (!groups.length) {
-    root.append(el('div', 'bf-card bf-empty', '当前未启用任何自定义模型。请切换到「提供方与密钥」添加服务商并勾选模型。'));
-    return;
-  }
-
-  const q = state.modelSearch.trim().toLowerCase();
-  const filtered = q
-    ? groups.filter((g) => `${g.displayName} ${g.modelKey} ${g.provider}`.toLowerCase().includes(q))
-    : groups;
-
-  for (const g of filtered) {
-    const card = el('div', 'bf-card');
-    const head = el('div', 'bf-card-head');
-    const titleWrap = el('div', 'bf-row');
-    titleWrap.append(el('strong', '', g.displayName));
-    titleWrap.append(el('span', 'bf-badge', g.provider));
-    head.append(titleWrap);
-    head.append(
-      btn(
-        '停用',
-        async () => {
-          try {
-            const res = await callTool('bifrost_toggle_model', {
-              scopeKey: g.scopeKey,
-              modelId: g.externalModelName,
-              enabled: false,
-              isCustom: g.isCustom,
-            });
-            applyDashboard(res?.dashboard);
-            showToast(`已停用 ${g.displayName}`, 'ok');
-          } catch (err) {
-            showToast(`停用失败：${err.message}`, 'err');
-          }
-        },
-        'bf-btn bf-btn-danger',
-      ),
-    );
-    card.append(head);
-
-    // Inline rename
-    const renameRow = el('div', 'bf-row');
-    const nameInput = el('input', 'bf-input bf-grow');
-    nameInput.value = g.displayName;
-    nameInput.placeholder = '自定义显示名';
-    renameRow.append(
-      nameInput,
-      btn('改名', async () => {
-        try {
-          const res = await callTool('bifrost_update_model_thinking', {
-            scopeKey: g.scopeKey,
-            modelKey: g.modelKey,
-            isCustom: g.isCustom,
-            displayName: nameInput.value.trim(),
-          });
-          applyDashboard(res?.dashboard);
-          showToast('已更新显示名', 'ok');
-        } catch (err) {
-          showToast(`改名失败：${err.message}`, 'err');
-        }
-      }),
-      btn('恢复默认名', async () => {
-        try {
-          const res = await callTool('bifrost_update_model_thinking', {
-            scopeKey: g.scopeKey,
-            modelKey: g.modelKey,
-            isCustom: g.isCustom,
-            resetDisplayName: true,
-          });
-          applyDashboard(res?.dashboard);
-          showToast('已恢复默认名称', 'ok');
-        } catch (err) {
-          showToast(`操作失败：${err.message}`, 'err');
-        }
-      }),
-    );
-    card.append(renameRow);
-
-    // Thinking levels chips
-    const lvRow = el('div', 'bf-row');
-    lvRow.append(el('span', 'bf-muted', '思考档位：'));
-    const activeSet = new Set(g.thinkingLevels);
-    for (const lv of THINKING_KEYS) {
-      const chip = el('button', `bf-chip ${activeSet.has(lv) ? 'active' : ''}`, LEVEL_LABELS[lv]);
-      chip.type = 'button';
-      chip.addEventListener('click', async () => {
-        const nextSet = new Set(activeSet);
-        if (nextSet.has(lv)) nextSet.delete(lv);
-        else nextSet.add(lv);
-        const nextLevels = THINKING_KEYS.filter((k) => nextSet.has(k));
-        try {
-          const res = await callTool('bifrost_update_model_thinking', {
-            scopeKey: g.scopeKey,
-            modelKey: g.modelKey,
-            isCustom: g.isCustom,
-            thinkingMode: nextLevels.length ? 'multi' : 'off',
-            thinkingLevels: nextLevels,
-          });
-          applyDashboard(res?.dashboard);
-          showToast('已更新思考档位', 'ok');
-        } catch (err) {
-          showToast(`更新思考档位失败：${err.message}`, 'err');
-        }
-      });
-      lvRow.append(chip);
-    }
-    card.append(lvRow);
-
-    // Native Orchestrator / Executor roles
-    const roleRow = el('div', 'bf-row');
-    roleRow.append(el('span', 'bf-muted', '原生角色：'));
-    for (const [roleKey, roleLabel] of [
-      ['orchestrator', 'Orchestrator'],
-      ['executor', 'Executor'],
-    ]) {
-      const lbl = el('label', 'bf-check');
-      const chk = el('input');
-      chk.type = 'checkbox';
-      chk.checked = g.nativeRoles.has(roleKey);
-      chk.addEventListener('change', async () => {
-        const nextRoles = new Set(g.nativeRoles);
-        if (chk.checked) nextRoles.add(roleKey);
-        else nextRoles.delete(roleKey);
-        try {
-          const res = await callTool('bifrost_update_model_thinking', {
-            scopeKey: g.scopeKey,
-            modelKey: g.modelKey,
-            isCustom: g.isCustom,
-            nativeRoles: [...nextRoles],
-          });
-          applyDashboard(res?.dashboard);
-          showToast('已更新原生角色设置', 'ok');
-        } catch (err) {
-          chk.checked = !chk.checked;
-          showToast(`更新失败：${err.message}`, 'err');
-        }
-      });
-      lbl.append(chk, el('span', '', roleLabel));
-      roleRow.append(lbl);
-    }
-    card.append(roleRow);
-    root.append(card);
-  }
+  root.append(topBar, listWrap);
+  renderList();
 }
 
 function renderProviders(root) {
   const providers = state.dashboard?.providers || [];
+  const listWrap = el('div', 'bf-main');
+
   const topBar = el('div', 'bf-row-between');
   const search = el('input', 'bf-input bf-grow');
   search.type = 'search';
@@ -509,7 +527,7 @@ function renderProviders(root) {
   search.value = state.providerSearch;
   search.addEventListener('input', () => {
     state.providerSearch = search.value;
-    render();
+    renderProviderList();
   });
   topBar.append(
     search,
@@ -569,157 +587,164 @@ function renderProviders(root) {
     root.append(formCard);
   }
 
-  const q = state.providerSearch.trim().toLowerCase();
   const sorted = [...providers].sort((a, b) => {
     const sa = (a.isCustom ? 2 : 0) + (a.hasApiKey ? 1 : 0);
     const sb = (b.isCustom ? 2 : 0) + (b.hasApiKey ? 1 : 0);
     if (sa !== sb) return sb - sa;
     return String(a.displayName || a.scopeKey).localeCompare(String(b.displayName || b.scopeKey));
   });
-  const list = q
-    ? sorted.filter((p) => `${p.displayName || ''} ${p.scopeKey || ''} ${p.baseUrl || ''}`.toLowerCase().includes(q))
-    : sorted;
 
-  for (const p of list) {
-    const expanded = state.expandedProvider === p.scopeKey;
-    const card = el('div', 'bf-card');
-    const head = el('div', 'bf-card-head');
-    const left = el('div', 'bf-row');
-    left.append(el('strong', '', p.displayName || p.scopeKey));
-    if (p.isCustom) left.append(el('span', 'bf-badge', '自定义'));
-    left.append(el('span', `bf-pill ${p.hasApiKey ? 'ok' : ''}`, p.hasApiKey ? '已配密钥' : '未配密钥'));
-    head.append(left);
-    head.append(
-      btn(expanded ? '收起' : '配置', () => {
-        state.expandedProvider = expanded ? null : p.scopeKey;
-        render();
-      }),
-    );
-    card.append(head);
+  const renderProviderList = () => {
+    listWrap.replaceChildren();
+    const q = state.providerSearch.trim().toLowerCase();
+    const list = q
+      ? sorted.filter((p) => `${p.displayName || ''} ${p.scopeKey || ''} ${p.baseUrl || ''}`.toLowerCase().includes(q))
+      : sorted;
 
-    if (expanded) {
-      const keyIn = el('input', 'bf-input bf-grow');
-      keyIn.type = 'password';
-      keyIn.placeholder = p.maskedApiKey ? `已保存（${p.maskedApiKey}），留空保持不变` : '输入 API Key';
-      const urlIn = el('input', 'bf-input bf-grow');
-      urlIn.placeholder = 'Base URL';
-      urlIn.value = p.baseUrl || '';
-      const modeSel = el('select', 'bf-select');
-      for (const m of API_MODES) {
-        const opt = el('option', '', m.label);
-        opt.value = m.value;
-        modeSel.append(opt);
-      }
-      if (p.apiMode) modeSel.value = p.apiMode;
+    for (const p of list) {
+      const expanded = state.expandedProvider === p.scopeKey;
+      const card = el('div', 'bf-card');
+      const head = el('div', 'bf-card-head');
+      const left = el('div', 'bf-row');
+      left.append(el('strong', '', p.displayName || p.scopeKey));
+      if (p.isCustom) left.append(el('span', 'bf-badge', '自定义'));
+      left.append(el('span', `bf-pill ${p.hasApiKey ? 'ok' : ''}`, p.hasApiKey ? '已配密钥' : '未配密钥'));
+      head.append(left);
+      head.append(
+        btn(expanded ? '收起' : '配置', () => {
+          state.expandedProvider = expanded ? null : p.scopeKey;
+          renderProviderList();
+        }),
+      );
+      card.append(head);
 
-      card.append(urlIn, modeSel, keyIn);
-      const actRow = el('div', 'bf-row');
-      actRow.append(
-        btn(
-          '保存凭据',
-          async () => {
+      if (expanded) {
+        const keyIn = el('input', 'bf-input bf-grow');
+        keyIn.type = 'password';
+        keyIn.placeholder = p.maskedApiKey ? `已保存（${p.maskedApiKey}），留空保持不变` : '输入 API Key';
+        const urlIn = el('input', 'bf-input bf-grow');
+        urlIn.placeholder = 'Base URL';
+        urlIn.value = p.baseUrl || '';
+        const modeSel = el('select', 'bf-select');
+        for (const m of API_MODES) {
+          const opt = el('option', '', m.label);
+          opt.value = m.value;
+          modeSel.append(opt);
+        }
+        if (p.apiMode) modeSel.value = p.apiMode;
+
+        card.append(urlIn, modeSel, keyIn);
+        const actRow = el('div', 'bf-row');
+        actRow.append(
+          btn(
+            '保存凭据',
+            async () => {
+              try {
+                const res = await callTool('bifrost_save_credentials', {
+                  scopeKey: p.scopeKey,
+                  providerId: p.providerId,
+                  isCustom: Boolean(p.isCustom),
+                  baseUrl: urlIn.value.trim() || undefined,
+                  apiMode: modeSel.value,
+                  apiKey: keyIn.value.trim() || undefined,
+                });
+                applyDashboard(res?.dashboard);
+                showToast('已保存凭据', 'ok');
+              } catch (err) {
+                showToast(`保存失败：${err.message}`, 'err');
+              }
+            },
+            'bf-btn bf-btn-primary',
+          ),
+          btn('探测模型', async () => {
             try {
-              const res = await callTool('bifrost_save_credentials', {
+              showToast('正在探测 /models ...', 'info', 0);
+              const res = await callTool('bifrost_discover_models', {
                 scopeKey: p.scopeKey,
-                providerId: p.providerId,
                 isCustom: Boolean(p.isCustom),
                 baseUrl: urlIn.value.trim() || undefined,
                 apiMode: modeSel.value,
                 apiKey: keyIn.value.trim() || undefined,
+                forceRefresh: true,
               });
-              applyDashboard(res?.dashboard);
-              showToast('已保存凭据', 'ok');
+              state.discoveredByScope[p.scopeKey] = res?.models || [];
+              showToast(`探测完成：发现 ${(res?.models || []).length} 个模型`, 'ok');
+              renderProviderList();
             } catch (err) {
-              showToast(`保存失败：${err.message}`, 'err');
+              showToast(`探测失败：${err.message}`, 'err');
             }
-          },
-          'bf-btn bf-btn-primary',
-        ),
-        btn('探测模型', async () => {
-          try {
-            showToast('正在探测 /models ...', 'info', 0);
-            const res = await callTool('bifrost_discover_models', {
-              scopeKey: p.scopeKey,
-              isCustom: Boolean(p.isCustom),
-              baseUrl: urlIn.value.trim() || undefined,
-              apiMode: modeSel.value,
-              apiKey: keyIn.value.trim() || undefined,
-              forceRefresh: true,
-            });
-            state.discoveredByScope[p.scopeKey] = res?.models || [];
-            showToast(`探测完成：发现 ${(res?.models || []).length} 个模型`, 'ok');
-            render();
-          } catch (err) {
-            showToast(`探测失败：${err.message}`, 'err');
-          }
-        }),
-      );
-      if (p.isCustom) {
-        actRow.append(
-          btn(
-            '删除节点',
-            () => {
-              requestConfirm(`确认删除自定义提供方「${p.displayName || p.scopeKey}」？`, async () => {
-                try {
-                  const res = await callTool('bifrost_delete_custom_provider', { scopeKey: p.scopeKey });
-                  state.expandedProvider = null;
-                  applyDashboard(res?.dashboard);
-                  showToast('已删除节点', 'ok');
-                } catch (err) {
-                  showToast(`删除失败：${err.message}`, 'err');
-                }
-              });
-            },
-            'bf-btn bf-btn-danger',
-          ),
+          }),
         );
-      }
-      card.append(actRow);
-
-      const discovered = state.discoveredByScope[p.scopeKey] || [];
-      if (discovered.length) {
-        const enabledIds = new Set(
-          (state.dashboard?.models || [])
-            .filter((m) => (m.scopeKey || m.provider) === p.scopeKey)
-            .map((m) => m.externalModelName),
-        );
-        const listEl = el('div', 'bf-model-disc-list');
-        for (const dm of discovered.slice(0, 120)) {
-          const item = el('div', 'bf-model-disc-item');
-          const id = dm.id || dm.modelId || dm.name;
-          item.append(el('span', '', dm.displayName ? `${dm.displayName} (${id})` : id));
-          const isOn = enabledIds.has(id);
-          item.append(
+        if (p.isCustom) {
+          actRow.append(
             btn(
-              isOn ? '已启用' : '启用',
-              async () => {
-                try {
-                  const res = await callTool('bifrost_toggle_model', {
-                    scopeKey: p.scopeKey,
-                    modelId: id,
-                    enabled: !isOn,
-                    isCustom: Boolean(p.isCustom),
-                    displayName: dm.displayName,
-                    supportsThinking: dm.supportsThinking,
-                    supportsVision: dm.supportsVision,
-                    thinkingLevels: dm.thinkingLevels,
-                  });
-                  applyDashboard(res?.dashboard);
-                  showToast(isOn ? `已禁用 ${id}` : `已启用 ${id}`, 'ok');
-                } catch (err) {
-                  showToast(`操作失败：${err.message}`, 'err');
-                }
+              '删除节点',
+              () => {
+                requestConfirm(`确认删除自定义提供方「${p.displayName || p.scopeKey}」？`, async () => {
+                  try {
+                    const res = await callTool('bifrost_delete_custom_provider', { scopeKey: p.scopeKey });
+                    state.expandedProvider = null;
+                    applyDashboard(res?.dashboard);
+                    showToast('已删除节点', 'ok');
+                  } catch (err) {
+                    showToast(`删除失败：${err.message}`, 'err');
+                  }
+                });
               },
-              isOn ? 'bf-btn bf-btn-danger' : 'bf-btn bf-btn-primary',
+              'bf-btn bf-btn-danger',
             ),
           );
-          listEl.append(item);
         }
-        card.append(listEl);
+        card.append(actRow);
+
+        const discovered = state.discoveredByScope[p.scopeKey] || [];
+        if (discovered.length) {
+          const enabledIds = new Set(
+            (state.dashboard?.models || [])
+              .filter((m) => (m.scopeKey || m.provider) === p.scopeKey)
+              .map((m) => m.externalModelName),
+          );
+          const listEl = el('div', 'bf-model-disc-list');
+          for (const dm of discovered.slice(0, 120)) {
+            const item = el('div', 'bf-model-disc-item');
+            const id = dm.id || dm.modelId || dm.name;
+            item.append(el('span', '', dm.displayName ? `${dm.displayName} (${id})` : id));
+            const isOn = enabledIds.has(id);
+            item.append(
+              btn(
+                isOn ? '已启用' : '启用',
+                async () => {
+                  try {
+                    const res = await callTool('bifrost_toggle_model', {
+                      scopeKey: p.scopeKey,
+                      modelId: id,
+                      enabled: !isOn,
+                      isCustom: Boolean(p.isCustom),
+                      displayName: dm.displayName,
+                      supportsThinking: dm.supportsThinking,
+                      supportsVision: dm.supportsVision,
+                      thinkingLevels: dm.thinkingLevels,
+                    });
+                    applyDashboard(res?.dashboard);
+                    showToast(isOn ? `已禁用 ${id}` : `已启用 ${id}`, 'ok');
+                  } catch (err) {
+                    showToast(`操作失败：${err.message}`, 'err');
+                  }
+                },
+                isOn ? 'bf-btn bf-btn-danger' : 'bf-btn bf-btn-primary',
+              ),
+            );
+            listEl.append(item);
+          }
+          card.append(listEl);
+        }
       }
+      listWrap.append(card);
     }
-    root.append(card);
-  }
+  };
+
+  root.append(listWrap);
+  renderProviderList();
 }
 
 function renderSubagents(root) {
@@ -737,7 +762,9 @@ function renderSubagents(root) {
     const rawDisplay = String(m.displayName || m.name).trim();
     const match = LEVEL_SUFFIX_RE.exec(rawDisplay);
     const familyLabel = String(m.baseDisplayName || (match ? match[1] : rawDisplay)).trim() || m.name;
-    const familyKey = `custom:${familyLabel}`;
+    const scopePart = m.scopeKey || m.provider || '';
+    const modelPart = m.modelKey || m.externalModelName || familyLabel;
+    const familyKey = `custom:${scopePart}::${modelPart}`;
     const rawLevel = String(m.thinkingLevelVariant || m.reasoningEffort || (match ? match[2] : '') || '')
       .trim()
       .toLowerCase();
@@ -798,8 +825,14 @@ function renderSubagents(root) {
     try {
       const res = await callTool('bifrost_save_subagent_routing', { tiers: tiersPayload });
       if (seq !== state.subagentSaveSeq) return;
-      if (res?.dashboard) state.dashboard = res.dashboard;
-      updateStatusBadge(res?.subagentRouting?.tiers || tiersPayload);
+      if (res?.dashboard) {
+        state.dashboard = res.dashboard;
+      } else if (res?.subagentRouting && state.dashboard) {
+        state.dashboard.subagentRouting = res.subagentRouting;
+      }
+      const nextTiers = res?.subagentRouting?.tiers || tiersPayload;
+      for (const h of rowHandles) h.pruneStale(nextTiers[h.key]?.model || '');
+      updateStatusBadge(nextTiers);
       showToast('已保存子代理四档路由', 'ok');
     } catch (err) {
       if (seq !== state.subagentSaveSeq) return;
@@ -843,10 +876,11 @@ function renderSubagents(root) {
       }
       famSel.append(cg);
     }
+    let staleOpt = null;
     if (cur.model && !valueToFamily.has(cur.model)) {
-      const stOpt = el('option', '', `${cur.model}（当前未启用，自动回退原生）`);
-      stOpt.value = `${STALE_PREFIX}${cur.model}`;
-      famSel.append(stOpt);
+      staleOpt = el('option', '', `${cur.model}（当前未启用，自动回退原生）`);
+      staleOpt.value = `${STALE_PREFIX}${cur.model}`;
+      famSel.append(staleOpt);
     }
 
     const lvSel = el('select', 'bf-select');
@@ -896,6 +930,12 @@ function renderSubagents(root) {
         const fk = famSel.value;
         const model = !fk ? '' : fk.startsWith(STALE_PREFIX) ? fk.slice(STALE_PREFIX.length) : lvSel.value || '';
         return { model, exemptBrowser: brChk.checked };
+      },
+      pruneStale(savedModel) {
+        if (staleOpt && `${STALE_PREFIX}${savedModel}` !== staleOpt.value) {
+          staleOpt.remove();
+          staleOpt = null;
+        }
       },
     };
 
@@ -955,6 +995,7 @@ function render() {
 function bindStaticEvents() {
   for (const tabBtn of document.querySelectorAll('.bf-tab')) {
     tabBtn.addEventListener('click', () => {
+      hideConfirm();
       state.activeTab = tabBtn.dataset.tab || 'overview';
       render();
     });
@@ -977,7 +1018,10 @@ function bindStaticEvents() {
 
 // Register handlers BEFORE connect() so no notification is missed.
 app.ontoolresult = (result) => {
-  if (result?.structuredContent) applyDashboard(result.structuredContent);
+  const sc = result?.structuredContent;
+  if (sc && (Array.isArray(sc.models) || 'patchStatus' in sc)) {
+    applyDashboard(sc);
+  }
 };
 app.onhostcontextchanged = (ctx) => {
   if (ctx?.theme) applyDocumentTheme(ctx.theme);
