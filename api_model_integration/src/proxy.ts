@@ -174,6 +174,7 @@ import { runCustomModelRequest, getProxyMetrics, stopCustomRequests } from './pr
 import { getRequiredProxyPort, listenProxy } from './proxy/listen';
 import { subagentRouting, SubagentRoutingError } from './proxy/subagentRouting';
 import {
+  extractNativeSubagentModelIds,
   parseNativeSubagentModelId,
   resolveConfiguredSubagentModel,
   resolveSubagentModelTarget,
@@ -1788,20 +1789,22 @@ function handleRequest(req: http.IncomingMessage, res: http.ServerResponse): voi
           if (typeof reqJson.conversationId === 'string') actualGeminiBody.conversationId = reqJson.conversationId;
           if (!actualGeminiBody.labels && reqJson.labels && typeof reqJson.labels === 'object')
             actualGeminiBody.labels = reqJson.labels as Record<string, unknown>;
-          const prepared = subagentRouting.prepareRequest(
-            actualGeminiBody,
-            (selector) => resolveSubagentModelTarget(customModels, selector),
-          );
+          const allowedNativeIds = extractNativeSubagentModelIds(getCachedNativeCatalog());
+          const resolveSubagent = (selector: string) =>
+            resolveSubagentModelTarget(customModels, selector, allowedNativeIds);
+          const prepared = subagentRouting.prepareRequest(actualGeminiBody, resolveSubagent);
           const subagentPolicy = loadSubagentRoutingPolicy();
           if (subagentPolicy) prepared.context.policy = subagentPolicy;
-          const routedNativeModelId = prepared.modelName
-            ? parseNativeSubagentModelId(prepared.modelName)
+          const exactPreparedCustomModel = prepared.modelName
+            ? resolveConfiguredSubagentModel(customModels, prepared.modelName)
             : undefined;
-          const matchedCustomModel = routedNativeModelId
-            ? undefined
-            : prepared.modelName
-              ? resolveConfiguredSubagentModel(customModels, prepared.modelName)
-              : matchCustomModel(customModels, modelName, modelId);
+          const routedNativeModelId =
+            !exactPreparedCustomModel && prepared.modelName
+              ? parseNativeSubagentModelId(prepared.modelName)
+              : undefined;
+          const matchedCustomModel =
+            exactPreparedCustomModel ??
+            (routedNativeModelId ? undefined : matchCustomModel(customModels, modelName, modelId));
           if (matchedCustomModel) {
             log.info(
               `[Proxy] Intercepting Cloud Code generation for custom model: ${modelName} => ${matchedCustomModel.displayName}`,
@@ -1831,17 +1834,25 @@ function handleRequest(req: http.IncomingMessage, res: http.ServerResponse): voi
             contents: prepared.body.contents,
             tools: prepared.body.tools,
           };
-          if (routedNativeModelId && reqJson.request && typeof nativeBody.model === 'string') {
-            nativeBody.model = routedNativeModelId;
+          const wireNativeModel =
+            routedNativeModelId && typeof modelName === 'string' && modelName.startsWith('models/')
+              ? `models/${routedNativeModelId}`
+              : routedNativeModelId;
+          if (wireNativeModel && reqJson.request) {
+            if (typeof nativeBody.model === 'string') nativeBody.model = wireNativeModel;
+            if (typeof nativeBody.modelId === 'string') nativeBody.modelId = wireNativeModel;
+            if (typeof nativeBody.model_id === 'string') nativeBody.model_id = wireNativeModel;
           }
           const forwarded: Record<string, unknown> = reqJson.request
             ? { ...reqJson, request: nativeBody }
             : { ...reqJson, ...nativeBody };
-          if (routedNativeModelId) {
+          if (wireNativeModel) {
             log.info(
               `[Proxy] Routing subagent Cloud Code generation to official model: ${modelName} => ${routedNativeModelId}`,
             );
-            forwarded.model = routedNativeModelId;
+            forwarded.model = wireNativeModel;
+            if (typeof forwarded.modelId === 'string') forwarded.modelId = wireNativeModel;
+            if (typeof forwarded.model_id === 'string') forwarded.model_id = wireNativeModel;
           }
           proxyToGoogle(
             req,
@@ -1850,7 +1861,7 @@ function handleRequest(req: http.IncomingMessage, res: http.ServerResponse): voi
             hasSubagentTool(actualGeminiBody)
               ? {
                   context: prepared.context,
-                  resolve: (selector) => resolveSubagentModelTarget(customModels, selector),
+                  resolve: resolveSubagent,
                 }
               : undefined,
           );
@@ -1888,20 +1899,22 @@ function handleRequest(req: http.IncomingMessage, res: http.ServerResponse): voi
       const customModels = loadCustomModels();
       try {
         const geminiBody = JSON.parse(bodyStr) as GeminiRequestBody;
-        const prepared = subagentRouting.prepareRequest(
-          geminiBody,
-          (selector) => resolveSubagentModelTarget(customModels, selector),
-        );
+        const allowedNativeIds = extractNativeSubagentModelIds(getCachedNativeCatalog());
+        const resolveSubagent = (selector: string) =>
+          resolveSubagentModelTarget(customModels, selector, allowedNativeIds);
+        const prepared = subagentRouting.prepareRequest(geminiBody, resolveSubagent);
         const subagentPolicy = loadSubagentRoutingPolicy();
         if (subagentPolicy) prepared.context.policy = subagentPolicy;
-        const routedNativeModelId = prepared.modelName
-          ? parseNativeSubagentModelId(prepared.modelName)
+        const exactPreparedCustomModel = prepared.modelName
+          ? resolveConfiguredSubagentModel(customModels, prepared.modelName)
           : undefined;
-        const matchedCustomModel = routedNativeModelId
-          ? undefined
-          : prepared.modelName
-            ? resolveConfiguredSubagentModel(customModels, prepared.modelName)
-            : matchCustomModel(customModels, matchedModelName);
+        const routedNativeModelId =
+          !exactPreparedCustomModel && prepared.modelName
+            ? parseNativeSubagentModelId(prepared.modelName)
+            : undefined;
+        const matchedCustomModel =
+          exactPreparedCustomModel ??
+          (routedNativeModelId ? undefined : matchCustomModel(customModels, matchedModelName));
         if (matchedCustomModel) {
           resolveFileData(
             prepared.body as GeminiRequestBody,
@@ -1935,7 +1948,7 @@ function handleRequest(req: http.IncomingMessage, res: http.ServerResponse): voi
           hasSubagentTool(geminiBody)
             ? {
                 context: prepared.context,
-                resolve: (selector) => resolveSubagentModelTarget(customModels, selector),
+                resolve: resolveSubagent,
               }
             : undefined,
         );

@@ -7,6 +7,7 @@ import { getSubagentRoutingConfig, saveSubagentRoutingConfig } from '../hermes/c
 import { SubagentRoutingBridge, type SubagentRoutingPolicy } from '../proxy/subagentRouting';
 import {
   extractNativeSubagentModelGroups,
+  extractNativeSubagentModelIds,
   parseNativeSubagentModelId,
   resolveSubagentModelTarget,
 } from '../proxy/subagentModels';
@@ -186,10 +187,10 @@ describe('SubagentRoutingBridge policy enforcement', () => {
     expect(String(explicit.Prompt)).toContain('[antigravity-subagent-route:');
   });
 
-  it('routes flash subagents to native:<id> official models and resolves them on child requests', () => {
+  it('routes flash subagents to native:<id> official models via resolveSubagentModelTarget', () => {
     const bridge = new SubagentRoutingBridge();
     const resolveWithNative = (selector: string) =>
-      parseNativeSubagentModelId(selector) ? `native:${parseNativeSubagentModelId(selector)}` : resolve(selector);
+      resolveSubagentModelTarget([], selector, new Set(['gemini-helium-medium']));
 
     const parentPrepared = bridge.prepareRequest(
       {
@@ -226,11 +227,37 @@ describe('SubagentRoutingBridge policy enforcement', () => {
     );
     expect(childPrepared.modelName).toBe('native:gemini-helium-medium');
     expect(childPrepared.body.contents?.[0]?.parts?.[0]?.text).not.toContain('[antigravity-subagent-route:');
+
+    // Stale official ID missing from allowedNativeIds falls back cleanly to native tier.
+    const stalePrepared = bridge.prepareRequest(
+      {
+        labels: { cascade_id: 'conv-parent-stale-native' },
+        contents: [{ role: 'user', parts: [{ text: 'spawn a child' }] }],
+        tools: [{ functionDeclarations: [{ name: 'invoke_subagent', parameters: { type: 'object' } }] }],
+      },
+      resolveWithNative,
+    );
+    stalePrepared.context.policy = {
+      defaultModel: 'native:removed-model-id',
+      overrideTiers: true,
+      exemptBrowser: true,
+    };
+    const staleRewritten = bridge.rewriteResponse(
+      makeSubagentResponse('flash', 'research', 'Check files'),
+      stalePrepared.context,
+      resolveWithNative,
+    );
+    const staleArgs = (
+      (staleRewritten.candidates as Array<{ content: { parts: Array<{ functionCall: { args: Record<string, unknown> } }> } }>)[0]
+        .content.parts[0].functionCall.args
+    );
+    expect(staleArgs.Model).toBe('flash');
+    expect(String(staleArgs.Prompt)).not.toContain('[antigravity-subagent-route:');
   });
 });
 
 describe('official subagent model helpers', () => {
-  it('validates native:<id> selectors and falls back to custom model resolution', () => {
+  it('validates native:<id> selectors, preserves exact custom names, and checks allowedNativeIds', () => {
     expect(parseNativeSubagentModelId('native:gemini-helium-medium')).toBe('gemini-helium-medium');
     expect(parseNativeSubagentModelId('native:bad model/id')).toBeUndefined();
     expect(parseNativeSubagentModelId('native:')).toBeUndefined();
@@ -245,14 +272,38 @@ describe('official subagent model helpers', () => {
         apiUrl: 'https://example.com/v1',
         enabled: true,
       },
+      {
+        name: 'native:my-custom',
+        displayName: 'Custom Native Prefix',
+        externalModelName: 'my-custom',
+        provider: 'custom',
+        apiUrl: 'https://example.com/v1',
+        enabled: true,
+      },
     ];
     expect(resolveSubagentModelTarget(customModels as never[], 'native:gemini-helium-high')).toBe(
       'native:gemini-helium-high',
     );
+    expect(
+      resolveSubagentModelTarget(customModels as never[], 'native:gemini-helium-high', new Set(['gemini-helium-low'])),
+    ).toBeUndefined();
+    expect(
+      resolveSubagentModelTarget(customModels as never[], 'native:gemini-helium-high', new Set(['gemini-helium-high'])),
+    ).toBe('native:gemini-helium-high');
+    expect(resolveSubagentModelTarget(customModels as never[], 'native:my-custom')).toBe('native:my-custom');
     expect(resolveSubagentModelTarget(customModels as never[], 'models/hermes/custom/glm-5.4@medium')).toBe(
       'models/hermes/custom/glm-5.4@medium',
     );
     expect(resolveSubagentModelTarget(customModels as never[], 'native:invalid/id')).toBeUndefined();
+  });
+
+  it('extracts native catalog IDs from availableModels and nested catalog shapes', () => {
+    expect([...extractNativeSubagentModelIds({ availableModels: { 'gemini-helium-medium': {} } })]).toEqual([
+      'gemini-helium-medium',
+    ]);
+    expect([...extractNativeSubagentModelIds({ catalog: { models: { 'gemini-4-neon-low': {} } } })]).toEqual([
+      'gemini-4-neon-low',
+    ]);
   });
 
   it('extracts, filters, deduplicates (-tiered), and sorts official model families', () => {

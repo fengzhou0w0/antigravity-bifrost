@@ -48,7 +48,7 @@ import { collectArtifactContext } from './artifactMetadata';
 import { omitUnsupportedToolImages } from './translators/images';
 import { detectModelCapabilities } from './modelUtils';
 import { subagentRouting, SubagentRoutingError } from './subagentRouting';
-import { resolveConfiguredSubagentModel } from './subagentModels';
+import { resolveConfiguredSubagentModel, resolveSubagentModelTarget } from './subagentModels';
 import { reasoningReplayCache } from './reasoningReplay';
 
 const hasResponsesSubstantiveItem = (item: UpstreamJsonPayload['item']): boolean => {
@@ -551,13 +551,14 @@ export async function runCustomModelRequest(
   kind: 'request' | 'generation-test' = 'request',
   preparedRequest?: ReturnType<typeof subagentRouting.prepareRequest>,
 ): Promise<void> {
-  const resolveSubagent = (selector: string) => resolveConfiguredSubagentModel(allModels, selector)?.name;
+  const resolveSubagent = (selector: string) => resolveSubagentModelTarget(allModels, selector);
   let prepared: ReturnType<typeof subagentRouting.prepareRequest>;
   try {
     prepared = preparedRequest
       ? { ...preparedRequest, body: originalBody }
       : subagentRouting.prepareRequest(originalBody, resolveSubagent);
     originalBody = prepared.body;
+    // Official `native:<id>` subagent requests are forwarded to Google in proxy.ts and never enter runCustomModelRequest.
     if (prepared.modelName) primary = resolveConfiguredSubagentModel(allModels, prepared.modelName)!;
   } catch (error) {
     res.writeHead(error instanceof SubagentRoutingError ? error.status : 400, { 'Content-Type': 'application/json' });

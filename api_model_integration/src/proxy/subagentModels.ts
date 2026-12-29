@@ -18,6 +18,7 @@ export interface NativeSubagentModelGroup {
   levels: SubagentModelLevelOption[];
 }
 
+// Keep LEVEL_ORDER, LEVEL_LABELS, and LEVEL_SUFFIX_RE in sync with src/customPreload.ts.
 const LEVEL_ORDER = ['default', 'low', 'medium', 'high', 'xhigh', 'max'];
 const LEVEL_LABELS: Record<string, string> = {
   default: '默认',
@@ -32,6 +33,35 @@ const NATIVE_MODEL_ID_RE = /^[a-zA-Z0-9._-]+$/;
 
 const lastSegment = (value: string) => value.slice(value.lastIndexOf('/') + 1);
 
+function getRawCatalogModels(catalog: unknown): Record<string, unknown> | undefined {
+  if (!catalog || typeof catalog !== 'object' || Array.isArray(catalog)) return undefined;
+  const root = catalog as Record<string, unknown>;
+  const nestedCatalog =
+    root.catalog && typeof root.catalog === 'object' && !Array.isArray(root.catalog)
+      ? (root.catalog as Record<string, unknown>)
+      : undefined;
+  const rawModels =
+    root.models ??
+    root.availableModels ??
+    root.available_models ??
+    nestedCatalog?.models ??
+    nestedCatalog?.availableModels ??
+    nestedCatalog?.available_models;
+  if (!rawModels || typeof rawModels !== 'object' || Array.isArray(rawModels)) return undefined;
+  return rawModels as Record<string, unknown>;
+}
+
+/** Extract all valid official model IDs present in a cached native catalog snapshot. */
+export function extractNativeSubagentModelIds(catalog: unknown): Set<string> {
+  const ids = new Set<string>();
+  const rawModels = getRawCatalogModels(catalog);
+  if (!rawModels) return ids;
+  for (const id of Object.keys(rawModels)) {
+    if (NATIVE_MODEL_ID_RE.test(id)) ids.add(id);
+  }
+  return ids;
+}
+
 /** Parse a `native:<catalogModelId>` subagent selector, returning the bare official model ID if valid. */
 export function parseNativeSubagentModelId(selector: string): string | undefined {
   if (typeof selector !== 'string') return undefined;
@@ -42,23 +72,32 @@ export function parseNativeSubagentModelId(selector: string): string | undefined
   return id;
 }
 
-/** Resolve either a `native:<id>` official model target or an enabled configured custom model. */
-export function resolveSubagentModelTarget(models: CustomModel[], selector: string): string | undefined {
+/**
+ * Resolve either an exact enabled custom model or a `native:<id>` official model target.
+ * Checking exact custom matches first prevents shadowing user models whose name starts with `native:`.
+ * When `allowedNativeIds` is provided and non-empty, unknown official IDs return `undefined` to fall back safely.
+ */
+export function resolveSubagentModelTarget(
+  models: CustomModel[],
+  selector: string,
+  allowedNativeIds?: ReadonlySet<string>,
+): string | undefined {
+  const exactCustom = models.find((model) => model.name === selector);
+  if (exactCustom) return exactCustom.enabled !== false ? exactCustom.name : undefined;
   const nativeId = parseNativeSubagentModelId(selector);
-  if (nativeId) return `${NATIVE_SUBAGENT_MODEL_PREFIX}${nativeId}`;
+  if (nativeId) {
+    if (allowedNativeIds && allowedNativeIds.size > 0 && !allowedNativeIds.has(nativeId)) {
+      return undefined;
+    }
+    return `${NATIVE_SUBAGENT_MODEL_PREFIX}${nativeId}`;
+  }
   return resolveConfiguredSubagentModel(models, selector)?.name;
 }
 
 /** Parse official catalog entries into deduplicated model families with sorted thinking levels. */
 export function extractNativeSubagentModelGroups(catalog: unknown): NativeSubagentModelGroup[] {
-  if (!catalog || typeof catalog !== 'object' || Array.isArray(catalog)) return [];
-  const root = catalog as Record<string, unknown>;
-  const nestedCatalog =
-    root.catalog && typeof root.catalog === 'object' && !Array.isArray(root.catalog)
-      ? (root.catalog as Record<string, unknown>)
-      : undefined;
-  const rawModels = root.models ?? nestedCatalog?.models;
-  if (!rawModels || typeof rawModels !== 'object' || Array.isArray(rawModels)) return [];
+  const rawModels = getRawCatalogModels(catalog);
+  if (!rawModels) return [];
 
   interface FamilyBucket {
     familyKey: string;

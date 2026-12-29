@@ -515,13 +515,14 @@ function buildFallbackChain(primary, allModels) {
 }
 /** The sole retry/fallback owner; nothing is retried after any model output was received. */
 async function runCustomModelRequest(res, primary, originalBody, isStream, allModels, cloudEnvelope = true, kind = 'request', preparedRequest) {
-    const resolveSubagent = (selector) => (0, subagentModels_1.resolveConfiguredSubagentModel)(allModels, selector)?.name;
+    const resolveSubagent = (selector) => (0, subagentModels_1.resolveSubagentModelTarget)(allModels, selector);
     let prepared;
     try {
         prepared = preparedRequest
             ? { ...preparedRequest, body: originalBody }
             : subagentRouting_1.subagentRouting.prepareRequest(originalBody, resolveSubagent);
         originalBody = prepared.body;
+        // Official `native:<id>` subagent requests are forwarded to Google in proxy.ts and never enter runCustomModelRequest.
         if (prepared.modelName)
             primary = (0, subagentModels_1.resolveConfiguredSubagentModel)(allModels, prepared.modelName);
     }

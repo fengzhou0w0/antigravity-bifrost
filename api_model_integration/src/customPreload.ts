@@ -1024,6 +1024,7 @@ window.addEventListener('DOMContentLoaded', () => {
     let lastSaved: SubagentRoutingUiConfig = { ...cfg };
     let saveSeq = 0;
 
+    // Keep LEVEL_ORDER, LEVEL_LABELS, and LEVEL_SUFFIX_RE in sync with src/proxy/subagentModels.ts.
     const LEVEL_ORDER = ['default', 'low', 'medium', 'high', 'xhigh', 'max'];
     const LEVEL_LABELS: Record<string, string> = {
       default: '默认',
@@ -1048,7 +1049,7 @@ window.addEventListener('DOMContentLoaded', () => {
       const rawDisplay = (m.displayName || m.name).trim();
       const suffixMatch = LEVEL_SUFFIX_RE.exec(rawDisplay);
       const familyLabel = (m.baseDisplayName || (suffixMatch ? suffixMatch[1] : rawDisplay)).trim() || m.name;
-      const familyKey = `custom:${m.scopeKey || familyLabel}`;
+      const familyKey = `custom:${familyLabel}`;
       const rawLevel = (m.thinkingLevelVariant || m.reasoningEffort || (suffixMatch ? suffixMatch[2] : '') || '')
         .trim()
         .toLowerCase();

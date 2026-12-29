@@ -53,6 +53,7 @@ const configWriter_1 = require("./hermes/configWriter");
 const modelDiscovery_1 = require("./hermes/modelDiscovery");
 const providerRegistry_1 = require("./hermes/providerRegistry");
 const modelUtils_1 = require("./proxy/modelUtils");
+const subagentModels_1 = require("./proxy/subagentModels");
 /**
  * Bounded retry schedule for the cold-start Orchestrator/Executor role sync.
  *
@@ -1006,6 +1007,7 @@ function buildStatusResponse(dataDirectory) {
         warnings: payload.warnings,
         slotUsage: payload.slotUsage,
         subagentRouting: (0, configWriter_1.getSubagentRoutingConfig)(dataDirectory),
+        nativeSubagentModels: (0, subagentModels_1.readNativeSubagentModelGroups)(dataDirectory),
     };
 }
 function asRecord(value) {
