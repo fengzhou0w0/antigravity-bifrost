@@ -1109,4 +1109,31 @@ describe('built-in parent to custom subagent through native Google HTTP forwardi
       expect(upstream.requests).toHaveLength(0);
     },
   );
+
+  it('routes an initial child prompt preceded by a SessionStart hook message', async () => {
+    const upstream = await providerFixture((input) =>
+      input.model === 'parent'
+        ? [{ Model: 'models/child', Prompt: 'Execute CHILD WITH HOOK', TypeName: 'research' }]
+        : undefined,
+    );
+    const parent = model(upstream.url, 'google', 'parent');
+    const child = model(upstream.url, 'openai', 'child');
+    const proxy = await fixture([parent, child], upstream.url);
+    const [call] = await toolCalls(await request(proxy, parent.name, 'Start parent', false, 'hook-parent'), false);
+    const [invocation] = call.args.Subagents;
+    const sessionStartHookMessage =
+      'The following is a <SYSTEM_MESSAGE> not actually sent by the user. It is provided by the system as important information to pay attention to.\n\n<SYSTEM_MESSAGE>\nThe following system message was injected by a SessionStart hook:\n[agy-fast startup snapshot] Workspace: /repo\n</SYSTEM_MESSAGE>';
+    const response = await request(proxy, parent.name, '', false, 'hook-child', [
+      { role: 'user', parts: [{ text: sessionStartHookMessage }] },
+      { role: 'user', parts: [{ text: invocation.Prompt }] },
+    ]);
+    expect(response.status).toBe(200);
+    expect(await response.text()).toContain('CHILD OK');
+    expect(upstream.requests.map(({ provider, model: selected }) => [provider, selected])).toEqual([
+      ['google', 'parent'],
+      ['openai', 'child'],
+    ]);
+    expect(upstream.requests[1].wire).toContain('Execute CHILD WITH HOOK');
+    expect(upstream.requests[1].wire).not.toContain('antigravity-subagent-route:');
+  });
 });

@@ -94,6 +94,21 @@ const TIERS = new Set(['inherit', 'flash_lite', 'flash', 'pro']);
 const MARKER = /\[antigravity-subagent-route:([0-9a-f-]{36})\]/g;
 const DESCRIPTION =
   'Model for this subagent: inherit (default), flash_lite, flash, or pro, or the exact saved name of an enabled custom model configured in Antigravity. Display labels and unconfigured model names are not accepted.';
+const SESSION_START_HOOK_MESSAGE =
+  /^\s*(?:The following is a <SYSTEM_MESSAGE> not actually sent by the user\.[^\r\n]*\r?\n\s*)?<SYSTEM_MESSAGE>\s*The following system message was injected by a SessionStart hook:[\s\S]*?<\/SYSTEM_MESSAGE>\s*$/;
+
+function isSessionStartHookContent(content: NonNullable<GeminiBody['contents']>[number]): boolean {
+  if (content.role !== 'user' || !Array.isArray(content.parts) || !content.parts.length) return false;
+  let hasHookText = false;
+  for (const part of content.parts) {
+    if (part.functionCall || part.functionResponse) return false;
+    if (typeof part.text !== 'string') return false;
+    if (!part.text.trim()) continue;
+    if (!SESSION_START_HOOK_MESSAGE.test(part.text)) return false;
+    hasHookText = true;
+  }
+  return hasHookText;
+}
 
 function object(value: unknown): JsonObject | undefined {
   return value && typeof value === 'object' && !Array.isArray(value) ? (value as JsonObject) : undefined;
@@ -334,11 +349,22 @@ export class SubagentRoutingBridge {
       requestId: randomUUID(),
     };
     const contents = prepared.contents || [];
-    const firstUser = contents.findIndex(
-      (content) =>
-        content.role === 'user' &&
-        content.parts?.some((part) => typeof part.text === 'string' && !part.functionResponse && !part.functionCall),
-    );
+    let firstUser = -1;
+    for (let index = 0; index < contents.length; index++) {
+      const content = contents[index];
+      if (content.role === 'model') break;
+      if (content.role !== 'user') continue;
+      const hasText = content.parts?.some(
+        (part) => typeof part.text === 'string' && !part.functionResponse && !part.functionCall,
+      );
+      if (!hasText) {
+        if (content.parts?.some((part) => part.functionResponse || part.functionCall)) break;
+        continue;
+      }
+      if (isSessionStartHookContent(content)) continue;
+      firstUser = index;
+      break;
+    }
     const routingTokens = new Set<string>();
     for (let index = 0; index < contents.length; index++) {
       const content = contents[index];
