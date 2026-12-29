@@ -159,7 +159,12 @@ export function sanitizeRequestHeaders(
   options: { dropAcceptEncoding?: boolean } = {},
 ): Record<string, string> {
   const out: Record<string, string> = {};
-  const dynamicHop = collectConnectionTokens(raw['connection'] ?? raw['Connection']);
+  const dynamicHop = new Set<string>();
+  for (const [key, value] of Object.entries(raw)) {
+    if (key.toLowerCase() === 'connection') {
+      for (const token of collectConnectionTokens(value)) dynamicHop.add(token);
+    }
+  }
   for (const [key, value] of Object.entries(raw)) {
     if (value === undefined) continue;
     const lower = key.toLowerCase();

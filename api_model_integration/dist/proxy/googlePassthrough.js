@@ -50,10 +50,22 @@ function safeJsonError(res, status, message) {
     res.writeHead(status, { 'Content-Type': 'application/json' });
     res.end(JSON.stringify({ error: { message } }));
 }
-async function readBoundedText(webRes, signal, maxBytes = MAX_JSON_RESPONSE_BYTES) {
+async function readBoundedText(webRes, signal, maxBytes = MAX_JSON_RESPONSE_BYTES, bodyTimeoutMs = electronTransport_1.DEFAULT_CONTROL_TIMEOUT_MS) {
     if (!webRes.body)
         return '';
     const reader = webRes.body.getReader();
+    let timedOut = false;
+    let timer;
+    const resetTimer = () => {
+        if (timer)
+            clearTimeout(timer);
+        if (bodyTimeoutMs > 0) {
+            timer = setTimeout(() => {
+                timedOut = true;
+                void reader.cancel().catch(() => undefined);
+            }, bodyTimeoutMs);
+        }
+    };
     const onAbort = () => {
         void reader.cancel().catch(() => undefined);
     };
@@ -62,13 +74,21 @@ async function readBoundedText(webRes, signal, maxBytes = MAX_JSON_RESPONSE_BYTE
         throw signal.reason ?? new Error('Aborted');
     }
     signal?.addEventListener('abort', onAbort, { once: true });
+    resetTimer();
     const chunks = [];
     let total = 0;
     try {
         while (true) {
             const { done, value } = await reader.read();
+            if (timedOut) {
+                throw Object.assign(new Error(`Upstream response body timed out after ${bodyTimeoutMs}ms`), {
+                    name: 'TimeoutError',
+                    code: 'ETIMEDOUT',
+                });
+            }
             if (done)
                 break;
+            resetTimer();
             if (!value)
                 continue;
             total += value.byteLength;
@@ -81,6 +101,8 @@ async function readBoundedText(webRes, signal, maxBytes = MAX_JSON_RESPONSE_BYTE
         return Buffer.concat(chunks.map((c) => Buffer.from(c.buffer, c.byteOffset, c.byteLength))).toString('utf8');
     }
     finally {
+        if (timer)
+            clearTimeout(timer);
         signal?.removeEventListener('abort', onAbort);
     }
 }
@@ -133,8 +155,12 @@ async function passthroughOfficialRequest(req, res, reqBody, options = {}) {
         if (!res.writableFinished)
             controller.abort();
     };
-    if (options.signal)
+    if (options.signal?.aborted) {
+        controller.abort(options.signal.reason);
+    }
+    else if (options.signal) {
         options.signal.addEventListener('abort', onCallerAbort, { once: true });
+    }
     res.once?.('close', onClientClose);
     try {
         const webRes = await (0, electronTransport_1.fetchUpstreamWithRetry)(targetUrl, {

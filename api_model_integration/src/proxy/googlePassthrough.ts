@@ -99,9 +99,21 @@ async function readBoundedText(
   webRes: Response,
   signal?: AbortSignal,
   maxBytes = MAX_JSON_RESPONSE_BYTES,
+  bodyTimeoutMs = DEFAULT_CONTROL_TIMEOUT_MS,
 ): Promise<string> {
   if (!webRes.body) return '';
   const reader = webRes.body.getReader();
+  let timedOut = false;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const resetTimer = () => {
+    if (timer) clearTimeout(timer);
+    if (bodyTimeoutMs > 0) {
+      timer = setTimeout(() => {
+        timedOut = true;
+        void reader.cancel().catch(() => undefined);
+      }, bodyTimeoutMs);
+    }
+  };
   const onAbort = () => {
     void reader.cancel().catch(() => undefined);
   };
@@ -110,12 +122,20 @@ async function readBoundedText(
     throw signal.reason ?? new Error('Aborted');
   }
   signal?.addEventListener('abort', onAbort, { once: true });
+  resetTimer();
   const chunks: Uint8Array[] = [];
   let total = 0;
   try {
     while (true) {
       const { done, value } = await reader.read();
+      if (timedOut) {
+        throw Object.assign(new Error(`Upstream response body timed out after ${bodyTimeoutMs}ms`), {
+          name: 'TimeoutError',
+          code: 'ETIMEDOUT',
+        });
+      }
       if (done) break;
+      resetTimer();
       if (!value) continue;
       total += value.byteLength;
       if (total > maxBytes) {
@@ -126,6 +146,7 @@ async function readBoundedText(
     }
     return Buffer.concat(chunks.map((c) => Buffer.from(c.buffer, c.byteOffset, c.byteLength))).toString('utf8');
   } finally {
+    if (timer) clearTimeout(timer);
     signal?.removeEventListener('abort', onAbort);
   }
 }
@@ -194,7 +215,11 @@ export async function passthroughOfficialRequest(
   const onClientClose = () => {
     if (!res.writableFinished) controller.abort();
   };
-  if (options.signal) options.signal.addEventListener('abort', onCallerAbort, { once: true });
+  if (options.signal?.aborted) {
+    controller.abort(options.signal.reason);
+  } else if (options.signal) {
+    options.signal.addEventListener('abort', onCallerAbort, { once: true });
+  }
   res.once?.('close', onClientClose);
 
   try {

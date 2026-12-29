@@ -889,7 +889,7 @@ describe('buffered Google metadata forwarding', () => {
     expect(attempts).toBe(1);
   });
 
-  it('returns 502 instead of corrupt binary when a buffered Cloud Code response fails gzip decompression', async () => {
+  it('streams loadCodeAssist without buffering or failing on invalid upstream gzip bytes', async () => {
     const upstream = await serve((request, response) => {
       request.resume();
       request.on('end', () => {

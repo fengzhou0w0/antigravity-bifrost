@@ -49,7 +49,24 @@ $prunedPaths = @(
   "api_model_integration/src/__tests__/orchestrator-executor-menu.test.ts",
   "api_model_integration/src/proxy/cloudCodeRouting.ts",
   "api_model_integration/src/__tests__/cloudCodeRouting.test.ts",
-  "api_model_integration/src/__tests__/cloudCodeDiscovery.test.ts"
+  "api_model_integration/src/__tests__/cloudCodeDiscovery.test.ts",
+  "api_model_integration/src/main.ts",
+  "api_model_integration/src/languageServer.ts",
+  "api_model_integration/src/preload.ts",
+  "api_model_integration/src/ipcHandlers.ts",
+  "api_model_integration/src/menu.ts",
+  "api_model_integration/src/tray.ts",
+  "api_model_integration/src/updater.ts",
+  "api_model_integration/src/loadingOverlay.ts",
+  "api_model_integration/src/keybindings.ts",
+  "api_model_integration/src/customScheme.ts",
+  "api_model_integration/src/storage.ts",
+  "api_model_integration/src/paths.ts",
+  "api_model_integration/src/utils.ts",
+  "api_model_integration/src/constants.ts",
+  "api_model_integration/src/services/settingsService.ts",
+  "api_model_integration/src/__tests__/ipc-compatibility.test.ts",
+  "api_model_integration/src/__tests__/language-server-startup.test.ts"
 )
 foreach ($p in $prunedPaths) {
   if (Test-Path $p) {

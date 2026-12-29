@@ -116,7 +116,13 @@ function collectConnectionTokens(value) {
 /** Copy safe request headers for `fetch` / `electron.net.fetch`, stripping hop-by-hop headers. */
 function sanitizeRequestHeaders(raw, options = {}) {
     const out = {};
-    const dynamicHop = collectConnectionTokens(raw['connection'] ?? raw['Connection']);
+    const dynamicHop = new Set();
+    for (const [key, value] of Object.entries(raw)) {
+        if (key.toLowerCase() === 'connection') {
+            for (const token of collectConnectionTokens(value))
+                dynamicHop.add(token);
+        }
+    }
     for (const [key, value] of Object.entries(raw)) {
         if (value === undefined)
             continue;
