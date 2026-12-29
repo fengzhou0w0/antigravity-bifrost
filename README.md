@@ -3,7 +3,7 @@
 <table>
   <tr>
     <td width="136" align="center" valign="middle">
-      <img width="112" height="112" src="./assets/logo.svg" alt="Antigravity Bifrost" />
+      <img width="112" height="112" src="./assets/logo.svg?v=2" alt="Antigravity Bifrost" />
     </td>
     <td valign="middle">
       <p>面向 <strong>Antigravity</strong> 桌面端的轻量级自定义模型桥接补丁：基于 Electron 原生 <code>net.fetch</code> 网络栈与零缓冲流式透传。</p>
