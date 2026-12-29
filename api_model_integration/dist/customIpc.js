@@ -1146,8 +1146,8 @@ function registerCustomModelHandlers() {
         try {
             const input = asRecord(rawInput);
             const provider = (0, configWriter_1.toggleProviderModel)(dataDir, input);
-            const status = buildStatusResponse(dataDir);
             const liveRefresh = await refreshLiveAntigravityModels(event?.sender);
+            const status = buildStatusResponse(dataDir);
             return {
                 success: true,
                 provider,
@@ -1164,8 +1164,8 @@ function registerCustomModelHandlers() {
         try {
             const input = asRecord(rawInput);
             const provider = (0, configWriter_1.updateModelConfig)(dataDir, input);
-            const status = buildStatusResponse(dataDir);
             const liveRefresh = await refreshLiveAntigravityModels(event?.sender);
+            const status = buildStatusResponse(dataDir);
             return {
                 success: true,
                 provider,

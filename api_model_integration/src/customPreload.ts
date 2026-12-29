@@ -1007,8 +1007,12 @@ window.addEventListener('DOMContentLoaded', () => {
       overrideTiers: true,
       exemptBrowser: true,
     };
-    const card = element('div', 'agy-card');
+    let lastSaved: SubagentRoutingUiConfig = { ...cfg };
+    let saveSeq = 0;
+
+    const card = element('div', 'agy-provider-card');
     card.id = 'agy-subagent-routing-card';
+    card.style.padding = '12px 14px';
     card.style.marginBottom = '10px';
 
     const title = element('div', 'agy-inline');
@@ -1030,7 +1034,7 @@ window.addEventListener('DOMContentLoaded', () => {
     const selectRow = element('div', 'agy-inline');
     selectRow.style.gap = '8px';
     selectRow.style.marginBottom = '8px';
-    const select = element('select', 'agy-input');
+    const select = element('select', 'agy-select');
     select.id = 'agy-subagent-default-model';
     select.style.flex = '1';
     select.setAttribute('aria-label', '子代理默认模型');
@@ -1047,10 +1051,11 @@ window.addEventListener('DOMContentLoaded', () => {
       opt.value = m.name;
       select.append(opt);
     }
+    let staleOption: HTMLOptionElement | null = null;
     if (cfg.defaultModel && !seenValues.has(cfg.defaultModel)) {
-      const missingOpt = element('option', '', `${cfg.defaultModel}（当前未启用，自动回退原生）`);
-      missingOpt.value = cfg.defaultModel;
-      select.append(missingOpt);
+      staleOption = element('option', '', `${cfg.defaultModel}（当前未启用，自动回退原生）`);
+      staleOption.value = cfg.defaultModel;
+      select.append(staleOption);
     }
     select.value = cfg.defaultModel || '';
     selectRow.append(select);
@@ -1081,30 +1086,54 @@ window.addEventListener('DOMContentLoaded', () => {
     checksRow.append(overrideLabel, browserLabel);
     card.append(checksRow);
 
+    const setBusy = (busy: boolean) => {
+      select.disabled = busy;
+      overrideCheck.disabled = busy;
+      browserCheck.disabled = busy;
+    };
+    const applyControls = (state: SubagentRoutingUiConfig) => {
+      select.value = state.defaultModel || '';
+      overrideCheck.checked = state.overrideTiers;
+      browserCheck.checked = state.exemptBrowser;
+    };
+
     const persist = async () => {
+      const seq = ++saveSeq;
       const next: SubagentRoutingUiConfig = {
         defaultModel: select.value,
         overrideTiers: overrideCheck.checked,
         exemptBrowser: browserCheck.checked,
       };
+      setBusy(true);
       saveHint.textContent = '保存中...';
       saveHint.className = 'agy-muted';
       try {
         const res = await hermesAPI.saveSubagentRouting(next);
+        if (seq !== saveSeq) return;
         if (res?.success && res.subagentRouting) {
+          lastSaved = { ...res.subagentRouting };
           if (lastStatus) lastStatus.subagentRouting = res.subagentRouting;
           if (res.status) lastStatus = res.status;
+          if (staleOption && res.subagentRouting.defaultModel !== staleOption.value) {
+            staleOption.remove();
+            staleOption = null;
+          }
           saveHint.textContent = res.subagentRouting.defaultModel
             ? '已保存，新派发的子代理立即生效'
             : '已保存（跟随原生）';
           saveHint.className = 'agy-muted';
         } else {
+          applyControls(lastSaved);
           saveHint.textContent = `保存失败：${res?.error || '未知错误'}`;
-          saveHint.className = 'agy-error';
+          saveHint.className = 'agy-muted agy-error';
         }
       } catch (err) {
+        if (seq !== saveSeq) return;
+        applyControls(lastSaved);
         saveHint.textContent = `保存失败：${err instanceof Error ? err.message : String(err)}`;
-        saveHint.className = 'agy-error';
+        saveHint.className = 'agy-muted agy-error';
+      } finally {
+        if (seq === saveSeq) setBusy(false);
       }
     };
 
@@ -1127,6 +1156,9 @@ window.addEventListener('DOMContentLoaded', () => {
 
     const logicalGroups = groupLogicalModels(models);
     if (!logicalGroups.length) {
+      if (lastStatus?.subagentRouting?.defaultModel) {
+        renderSubagentRoutingCard(container, models);
+      }
       container.append(
         element(
           'p',

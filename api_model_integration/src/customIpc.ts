@@ -1197,8 +1197,8 @@ export function registerCustomModelHandlers(): void {
     try {
       const input = asRecord(rawInput) as unknown as ToggleModelInput;
       const provider = toggleProviderModel(dataDir, input);
-      const status = buildStatusResponse(dataDir);
       const liveRefresh = await refreshLiveAntigravityModels(event?.sender);
+      const status = buildStatusResponse(dataDir);
       return {
         success: true,
         provider,
@@ -1215,8 +1215,8 @@ export function registerCustomModelHandlers(): void {
     try {
       const input = asRecord(rawInput) as unknown as UpdateModelThinkingInput;
       const provider = updateModelConfig(dataDir, input);
-      const status = buildStatusResponse(dataDir);
       const liveRefresh = await refreshLiveAntigravityModels(event?.sender);
+      const status = buildStatusResponse(dataDir);
       return {
         success: true,
         provider,

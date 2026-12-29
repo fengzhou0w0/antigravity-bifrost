@@ -1395,7 +1395,6 @@ export function saveSubagentRoutingConfig(
     };
   }
   writeYamlDoc(yamlPath, doc, header);
-  invalidateHermesModelsCache(dataDirectory);
   return next;
 }
 

@@ -1204,7 +1204,6 @@ function saveSubagentRoutingConfig(dataDirectory, input) {
         };
     }
     writeYamlDoc(yamlPath, doc, header);
-    (0, configLoader_1.invalidateHermesModelsCache)(dataDirectory);
     return next;
 }
 function getYamlAndEnvSummary(dataDirectory) {
