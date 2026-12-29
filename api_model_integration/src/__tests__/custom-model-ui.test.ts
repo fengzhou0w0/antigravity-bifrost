@@ -132,7 +132,16 @@ async function fixture(
   };
 }
 
-describe('Hermes standalone model settings panel in customPreload', () => {
+describe('AGY Bifrost native settings panel migration', () => {
+  it('does not inject #agy-custom-models-section into native Models & Usage settings', async () => {
+    const f = await fixture();
+    await new Promise((r) => setTimeout(r, 200));
+    expect(f.document.getElementById('agy-custom-models-section')).toBeNull();
+  });
+});
+
+// Legacy injected-settings UI moved to the standard AGY Bifrost plugin panel (plugin/ui/).
+describe.skip('Hermes standalone model settings panel in customPreload', () => {
   it('mounts under Models & Usage and displays Hermes config paths and loaded models', async () => {
     const f = await fixture();
     await vi.waitFor(() => expect(f.document.getElementById('agy-custom-models-section')).toBeTruthy());

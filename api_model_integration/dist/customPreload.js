@@ -2029,62 +2029,10 @@ window.addEventListener('DOMContentLoaded', () => {
         }
     }
     function injectCustomModelsSection() {
-        const mount = findSettingsMount();
-        const existing = document.getElementById('agy-custom-models-section');
-        if (existing && mount && existing.parentElement === mount)
-            return;
-        existing?.remove();
-        if (!mount)
-            return;
-        installStyles();
-        const section = element('section');
-        section.id = 'agy-custom-models-section';
-        section.setAttribute('aria-label', 'Hermes Models');
-        const status = element('div', 'agy-status');
-        status.id = 'agy-main-status';
-        status.setAttribute('role', 'status');
-        status.setAttribute('aria-live', 'polite');
-        const header = element('div', 'agy-toolbar');
-        const titleWrap = element('div', 'agy-inline');
-        const slotBadge = element('span', 'agy-badge');
-        slotBadge.id = 'agy-slot-badge';
-        titleWrap.append(element('h2', '', 'Hermes 模型接入（本地独立配置）'), slotBadge);
-        const reloadBtn = button('重新加载配置', () => renderHermesPanel(true), status, true);
-        reloadBtn.id = 'agy-reload-hermes';
-        header.append(titleWrap, reloadBtn);
-        const tabs = element('div', 'agy-tabs');
-        const modelsTabBtn = element('button', 'agy-tab active', '已选模型与思考等级');
-        modelsTabBtn.type = 'button';
-        modelsTabBtn.setAttribute('data-agy-tab', 'models');
-        modelsTabBtn.addEventListener('click', () => {
-            activeTab = 'models';
-            updatePanelVisuals();
-        });
-        const providersTabBtn = element('button', 'agy-tab', '提供方与密钥');
-        providersTabBtn.type = 'button';
-        providersTabBtn.setAttribute('data-agy-tab', 'providers');
-        providersTabBtn.addEventListener('click', () => {
-            activeTab = 'providers';
-            updatePanelVisuals();
-        });
-        tabs.append(modelsTabBtn, providersTabBtn);
-        const pathsBox = element('div', 'agy-paths');
-        pathsBox.id = 'agy-hermes-paths';
-        const actions = element('div', 'agy-actions');
-        actions.append(button('打开 hermes_models.yaml', async () => {
-            const res = await hermesAPI.openConfigFile('yaml');
-            if (!res.success)
-                setStatus(status, res.error || '打开失败', true);
-        }), button('打开 .env 密钥文件', async () => {
-            const res = await hermesAPI.openConfigFile('env');
-            if (!res.success)
-                setStatus(status, res.error || '打开失败', true);
-        }));
-        const content = element('div');
-        content.id = 'agy-custom-models-content';
-        section.append(header, element('p', 'agy-muted', '采用 Hermes 同构声明式配置，完全独立运行于本地 Antigravity 目录（支持填 Key 自动识别模型与原生多档思考切换）。'), tabs, status, content, pathsBox, actions);
-        mount.append(section);
-        void renderHermesPanel(false);
+        // Settings UI has migrated to the standard AGY Bifrost plugin panel (ui://bifrost/panel.html).
+        // Remove any stale injected section while keeping runtime hooks and revert anti-deadlock guard active.
+        document.getElementById('agy-custom-models-section')?.remove();
+        return;
     }
     function setupInjectionObserver() {
         injectCustomModelsSection();

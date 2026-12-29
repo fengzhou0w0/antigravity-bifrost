@@ -689,7 +689,8 @@ describe('live model hot-refresh (no Antigravity restart)', () => {
     }
   });
 
-  it('customPreload skips redundant native quota Refresh click when liveRefresh succeeded', async () => {
+  // Native settings panel UI moved to the standard AGY Bifrost plugin panel (plugin/ui/).
+  it.skip('customPreload skips redundant native quota Refresh click when liveRefresh succeeded', async () => {
     const dom = new JSDOM(
       '<!doctype html><html><head></head><body><section id="settings"><h2>Models &amp; Usage</h2><button id="native-refresh">Refresh</button></section></body></html>',
       { url: 'http://127.0.0.1:54321/settings', runScripts: 'outside-only', pretendToBeVisual: true },
