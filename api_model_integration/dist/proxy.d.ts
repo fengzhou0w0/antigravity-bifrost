@@ -65,9 +65,24 @@ export declare function setLanguageServerPortResolver(resolve: () => number | un
 export declare function getDataDirectory(): string;
 export declare function getHermesConfigSnapshot(dataDirectory?: string): HermesConfigSnapshot;
 export declare function loadSubagentRoutingPolicy(): {
-    defaultModel: string;
-    overrideTiers: boolean;
-    exemptBrowser: boolean;
+    tiers: {
+        inherit: {
+            model: string;
+            exemptBrowser: boolean;
+        };
+        flash_lite: {
+            model: string;
+            exemptBrowser: boolean;
+        };
+        flash: {
+            model: string;
+            exemptBrowser: boolean;
+        };
+        pro: {
+            model: string;
+            exemptBrowser: boolean;
+        };
+    };
 };
 export type CloudCodeSignatureErrorKind = 'gemini' | 'anthropic' | null;
 export interface AnthropicThinkingRewriteOptions {

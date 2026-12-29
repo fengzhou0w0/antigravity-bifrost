@@ -30,11 +30,14 @@ import { normalizeGeminiBaseUrl } from './geminiNativeAdapter';
 import { getEnvPreferDotEnv, hasUsableSecret, loadHermesDotEnv } from './dotenv';
 import { parseYaml } from './yamlParser';
 import {
-  DEFAULT_SUBAGENT_ROUTING_CONFIG,
+  cloneSubagentRoutingConfig,
   invalidateHermesModelsCache,
   loadHermesModels,
   parseThinkingLevels,
+  SUBAGENT_TIER_KEYS,
   type HermesSubagentRoutingConfig,
+  type HermesSubagentTierRule,
+  type SubagentTierKey,
   stripTrailingThinkingSuffix,
 } from './configLoader';
 import type { NativeModelRole } from '../proxy/modelCatalog';
@@ -1365,34 +1368,41 @@ export function updateModelConfig(dataDirectory: string, input: UpdateModelThink
   return listProviderStates(dataDirectory).find((p) => p.scopeKey === scopeKey && p.isCustom === resolvedIsCustom);
 }
 
+export interface SaveSubagentRoutingInput {
+  tiers?: Partial<Record<SubagentTierKey, Partial<HermesSubagentTierRule>>>;
+}
+
 export function getSubagentRoutingConfig(dataDirectory: string): HermesSubagentRoutingConfig {
   const snap = loadHermesModels(dataDirectory);
-  return snap.subagentRouting ? { ...snap.subagentRouting } : { ...DEFAULT_SUBAGENT_ROUTING_CONFIG };
+  return cloneSubagentRoutingConfig(snap.subagentRouting);
 }
 
 export function saveSubagentRoutingConfig(
   dataDirectory: string,
-  input: Partial<HermesSubagentRoutingConfig>,
+  input: SaveSubagentRoutingInput,
 ): HermesSubagentRoutingConfig {
   const { yamlPath, doc, header } = resolveWritableYamlPath(dataDirectory);
-  const current = getSubagentRoutingConfig(dataDirectory);
-  const next: HermesSubagentRoutingConfig = {
-    defaultModel: typeof input.defaultModel === 'string' ? input.defaultModel.trim() : current.defaultModel,
-    overrideTiers: typeof input.overrideTiers === 'boolean' ? input.overrideTiers : current.overrideTiers,
-    exemptBrowser: typeof input.exemptBrowser === 'boolean' ? input.exemptBrowser : current.exemptBrowser,
-  };
-  if (
-    !next.defaultModel &&
-    next.overrideTiers === DEFAULT_SUBAGENT_ROUTING_CONFIG.overrideTiers &&
-    next.exemptBrowser === DEFAULT_SUBAGENT_ROUTING_CONFIG.exemptBrowser
-  ) {
+  const next = getSubagentRoutingConfig(dataDirectory);
+  const yamlTiers: Record<string, { model: string; exempt_browser: boolean }> = {};
+  for (const key of SUBAGENT_TIER_KEYS) {
+    const incoming = input.tiers?.[key];
+    const currentRule = next.tiers[key];
+    const merged: HermesSubagentTierRule = {
+      model: typeof incoming?.model === 'string' ? incoming.model.trim() : currentRule.model,
+      exemptBrowser: typeof incoming?.exemptBrowser === 'boolean' ? incoming.exemptBrowser : currentRule.exemptBrowser,
+    };
+    next.tiers[key] = merged;
+    if (merged.model || merged.exemptBrowser !== true) {
+      yamlTiers[key] = {
+        model: merged.model,
+        exempt_browser: merged.exemptBrowser,
+      };
+    }
+  }
+  if (Object.keys(yamlTiers).length === 0) {
     delete doc.subagent_routing;
   } else {
-    doc.subagent_routing = {
-      default_model: next.defaultModel,
-      override_tiers: next.overrideTiers,
-      exempt_browser: next.exemptBrowser,
-    };
+    doc.subagent_routing = { tiers: yamlTiers };
   }
   writeYamlDoc(yamlPath, doc, header);
   return next;
@@ -1407,6 +1417,6 @@ export function getYamlAndEnvSummary(dataDirectory: string) {
     envExists: snap.envExists,
     warnings: snap.warnings,
     models: snap.redactedModels,
-    subagentRouting: snap.subagentRouting ? { ...snap.subagentRouting } : { ...DEFAULT_SUBAGENT_ROUTING_CONFIG },
+    subagentRouting: cloneSubagentRoutingConfig(snap.subagentRouting),
   };
 }

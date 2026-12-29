@@ -10,6 +10,23 @@ class SubagentRoutingError extends Error {
     }
 }
 exports.SubagentRoutingError = SubagentRoutingError;
+function resolveTierPolicy(policy, tier) {
+    if (!policy)
+        return { model: '', exemptBrowser: true };
+    if (policy.tiers) {
+        const rule = policy.tiers[tier];
+        return {
+            model: typeof rule?.model === 'string' ? rule.model.trim() : '',
+            exemptBrowser: rule?.exemptBrowser !== false,
+        };
+    }
+    const legacyDefaultModel = typeof policy.defaultModel === 'string' ? policy.defaultModel.trim() : '';
+    const legacyExemptBrowser = policy.exemptBrowser !== false;
+    if (tier === 'inherit' || policy.overrideTiers !== false) {
+        return { model: legacyDefaultModel, exemptBrowser: legacyExemptBrowser };
+    }
+    return { model: '', exemptBrowser: legacyExemptBrowser };
+}
 const TIERS = new Set(['inherit', 'flash_lite', 'flash', 'pro']);
 const MARKER = /\[antigravity-subagent-route:([0-9a-f-]{36})\]/g;
 const DESCRIPTION = 'Model for this subagent: inherit (default), flash_lite, flash, or pro, or the exact saved name of an enabled custom model configured in Antigravity. Display labels and unconfigured model names are not accepted.';
@@ -496,10 +513,6 @@ class SubagentRoutingBridge {
         const entries = subagents(call);
         if (!entries)
             return;
-        const rawPolicyModel = typeof context.policy?.defaultModel === 'string' ? context.policy.defaultModel.trim() : '';
-        const policyModelName = rawPolicyModel ? resolve(rawPolicyModel) : undefined;
-        const overrideTiers = context.policy?.overrideTiers !== false;
-        const exemptBrowser = context.policy?.exemptBrowser !== false;
         const intents = entries.map((entry) => {
             if (!entry)
                 return {};
@@ -509,11 +522,12 @@ class SubagentRoutingBridge {
             const selector = typeof rawModel === 'string' ? rawModel.trim() : '';
             const rawTypeName = entry.TypeName ?? entry.type_name ?? entry.typeName;
             const typeName = typeof rawTypeName === 'string' ? rawTypeName.trim().toLowerCase() : '';
-            const isBrowserExempt = exemptBrowser && typeName === 'browser';
             const rawPrompt = entry.Prompt ?? entry.prompt;
-            const canPolicyRoute = Boolean(policyModelName && !isBrowserExempt && typeof rawPrompt === 'string');
             if (!selector || selector === 'inherit') {
-                if (canPolicyRoute && policyModelName) {
+                const tierRule = resolveTierPolicy(context.policy, 'inherit');
+                const policyModelName = tierRule.model ? resolve(tierRule.model) : undefined;
+                const isBrowserExempt = tierRule.exemptBrowser && typeName === 'browser';
+                if (policyModelName && !isBrowserExempt && typeof rawPrompt === 'string') {
                     return { selector: rawModel, modelName: policyModelName };
                 }
                 const inherited = context.modelName;
@@ -527,7 +541,10 @@ class SubagentRoutingBridge {
                 };
             }
             if (TIERS.has(selector)) {
-                if (overrideTiers && canPolicyRoute && policyModelName) {
+                const tierRule = resolveTierPolicy(context.policy, selector);
+                const policyModelName = tierRule.model ? resolve(tierRule.model) : undefined;
+                const isBrowserExempt = tierRule.exemptBrowser && typeName === 'browser';
+                if (policyModelName && !isBrowserExempt && typeof rawPrompt === 'string') {
                     return { selector: rawModel, modelName: policyModelName };
                 }
                 return {};

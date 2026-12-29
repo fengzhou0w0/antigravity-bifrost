@@ -14,13 +14,42 @@ export class SubagentRoutingError extends Error {
   }
 }
 
-export interface SubagentRoutingPolicy {
-  /** Configured custom model selector to use when policy applies. */
-  defaultModel?: string;
-  /** When true, also reroute built-in tiers (`flash` / `flash_lite` / `pro`). */
-  overrideTiers?: boolean;
-  /** When true, leave `browser` subagents on native vision models. */
+export type SubagentTierKey = 'inherit' | 'flash_lite' | 'flash' | 'pro';
+
+export interface SubagentTierPolicy {
+  /** Configured custom model (`models/hermes/...`) or official target (`native:<id>`). */
+  model?: string;
+  /** When true, leave `browser` subagents on native vision models for this tier. */
   exemptBrowser?: boolean;
+}
+
+export interface SubagentRoutingPolicy {
+  /** Per-tier routing rules (`inherit`, `flash_lite`, `flash`, `pro`). */
+  tiers?: Partial<Record<SubagentTierKey, SubagentTierPolicy>>;
+  /** Legacy flat fallback fields kept for backwards compatibility. */
+  defaultModel?: string;
+  overrideTiers?: boolean;
+  exemptBrowser?: boolean;
+}
+
+function resolveTierPolicy(
+  policy: SubagentRoutingPolicy | undefined,
+  tier: SubagentTierKey,
+): { model: string; exemptBrowser: boolean } {
+  if (!policy) return { model: '', exemptBrowser: true };
+  if (policy.tiers) {
+    const rule = policy.tiers[tier];
+    return {
+      model: typeof rule?.model === 'string' ? rule.model.trim() : '',
+      exemptBrowser: rule?.exemptBrowser !== false,
+    };
+  }
+  const legacyDefaultModel = typeof policy.defaultModel === 'string' ? policy.defaultModel.trim() : '';
+  const legacyExemptBrowser = policy.exemptBrowser !== false;
+  if (tier === 'inherit' || policy.overrideTiers !== false) {
+    return { model: legacyDefaultModel, exemptBrowser: legacyExemptBrowser };
+  }
+  return { model: '', exemptBrowser: legacyExemptBrowser };
 }
 
 export interface SubagentRoutingContext {
@@ -533,10 +562,6 @@ export class SubagentRoutingBridge {
   private rewriteCall(call: JsonObject, context: SubagentRoutingContext, resolve: SubagentModelResolver): void {
     const entries = subagents(call);
     if (!entries) return;
-    const rawPolicyModel = typeof context.policy?.defaultModel === 'string' ? context.policy.defaultModel.trim() : '';
-    const policyModelName = rawPolicyModel ? resolve(rawPolicyModel) : undefined;
-    const overrideTiers = context.policy?.overrideTiers !== false;
-    const exemptBrowser = context.policy?.exemptBrowser !== false;
     const intents: SpawnIntent[] = entries.map((entry) => {
       if (!entry) return {};
       const rawModel = entry.Model ?? entry.model;
@@ -548,12 +573,13 @@ export class SubagentRoutingBridge {
       const selector = typeof rawModel === 'string' ? rawModel.trim() : '';
       const rawTypeName = entry.TypeName ?? entry.type_name ?? entry.typeName;
       const typeName = typeof rawTypeName === 'string' ? rawTypeName.trim().toLowerCase() : '';
-      const isBrowserExempt = exemptBrowser && typeName === 'browser';
       const rawPrompt = entry.Prompt ?? entry.prompt;
-      const canPolicyRoute = Boolean(policyModelName && !isBrowserExempt && typeof rawPrompt === 'string');
 
       if (!selector || selector === 'inherit') {
-        if (canPolicyRoute && policyModelName) {
+        const tierRule = resolveTierPolicy(context.policy, 'inherit');
+        const policyModelName = tierRule.model ? resolve(tierRule.model) : undefined;
+        const isBrowserExempt = tierRule.exemptBrowser && typeName === 'browser';
+        if (policyModelName && !isBrowserExempt && typeof rawPrompt === 'string') {
           return { selector: rawModel as string | undefined, modelName: policyModelName };
         }
         const inherited = context.modelName;
@@ -566,7 +592,10 @@ export class SubagentRoutingBridge {
         };
       }
       if (TIERS.has(selector)) {
-        if (overrideTiers && canPolicyRoute && policyModelName) {
+        const tierRule = resolveTierPolicy(context.policy, selector as SubagentTierKey);
+        const policyModelName = tierRule.model ? resolve(tierRule.model) : undefined;
+        const isBrowserExempt = tierRule.exemptBrowser && typeName === 'browser';
+        if (policyModelName && !isBrowserExempt && typeof rawPrompt === 'string') {
           return { selector: rawModel as string | undefined, modelName: policyModelName };
         }
         return {};

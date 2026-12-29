@@ -30,14 +30,19 @@ export interface RedactedHermesModel {
     nativeRoles?: NativeModelRole[];
     source: 'model' | 'providers' | 'custom_providers';
 }
-export interface HermesSubagentRoutingConfig {
-    /** Configured custom model name (e.g. `models/hermes/...`) or empty string to follow Antigravity native behavior. */
-    defaultModel: string;
-    /** When true, also reroute built-in tiers (`flash` / `flash_lite` / `pro`) to `defaultModel`. */
-    overrideTiers: boolean;
-    /** When true, leave `browser` subagents on native vision models. */
+export declare const SUBAGENT_TIER_KEYS: readonly ["inherit", "flash_lite", "flash", "pro"];
+export type SubagentTierKey = (typeof SUBAGENT_TIER_KEYS)[number];
+export interface HermesSubagentTierRule {
+    /** Configured custom model name (`models/hermes/...`) or official target (`native:<id>`), or empty string to follow Antigravity native behavior. */
+    model: string;
+    /** When true, leave `browser` subagents on native vision models for this tier. */
     exemptBrowser: boolean;
 }
+export interface HermesSubagentRoutingConfig {
+    tiers: Record<SubagentTierKey, HermesSubagentTierRule>;
+}
+export declare function createDefaultSubagentRoutingConfig(): HermesSubagentRoutingConfig;
+export declare function cloneSubagentRoutingConfig(config?: HermesSubagentRoutingConfig): HermesSubagentRoutingConfig;
 export declare const DEFAULT_SUBAGENT_ROUTING_CONFIG: HermesSubagentRoutingConfig;
 export interface HermesConfigSnapshot {
     dataDirectory: string;

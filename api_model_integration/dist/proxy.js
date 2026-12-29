@@ -326,12 +326,30 @@ function loadSubagentRoutingPolicy() {
     try {
         const snapshot = (0, configLoader_1.loadHermesModels)(getDataDirectory());
         const sr = snapshot.subagentRouting;
-        if (!sr || !sr.defaultModel?.trim())
+        if (!sr?.tiers)
+            return undefined;
+        const hasAnyTarget = configLoader_1.SUBAGENT_TIER_KEYS.some((key) => Boolean(sr.tiers[key]?.model?.trim()));
+        if (!hasAnyTarget)
             return undefined;
         return {
-            defaultModel: sr.defaultModel.trim(),
-            overrideTiers: sr.overrideTiers !== false,
-            exemptBrowser: sr.exemptBrowser !== false,
+            tiers: {
+                inherit: {
+                    model: sr.tiers.inherit?.model?.trim() || '',
+                    exemptBrowser: sr.tiers.inherit?.exemptBrowser !== false,
+                },
+                flash_lite: {
+                    model: sr.tiers.flash_lite?.model?.trim() || '',
+                    exemptBrowser: sr.tiers.flash_lite?.exemptBrowser !== false,
+                },
+                flash: {
+                    model: sr.tiers.flash?.model?.trim() || '',
+                    exemptBrowser: sr.tiers.flash?.exemptBrowser !== false,
+                },
+                pro: {
+                    model: sr.tiers.pro?.model?.trim() || '',
+                    exemptBrowser: sr.tiers.pro?.exemptBrowser !== false,
+                },
+            },
         };
     }
     catch {

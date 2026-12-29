@@ -38,7 +38,9 @@ var __importStar = (this && this.__importStar) || (function () {
     };
 })();
 Object.defineProperty(exports, "__esModule", { value: true });
-exports.DEFAULT_SUBAGENT_ROUTING_CONFIG = void 0;
+exports.DEFAULT_SUBAGENT_ROUTING_CONFIG = exports.SUBAGENT_TIER_KEYS = void 0;
+exports.createDefaultSubagentRoutingConfig = createDefaultSubagentRoutingConfig;
+exports.cloneSubagentRoutingConfig = cloneSubagentRoutingConfig;
 exports.getHermesConfigCacheStats = getHermesConfigCacheStats;
 exports.invalidateHermesModelsCache = invalidateHermesModelsCache;
 exports.stripTrailingThinkingSuffix = stripTrailingThinkingSuffix;
@@ -54,27 +56,76 @@ const geminiNativeAdapter_1 = require("./geminiNativeAdapter");
 const anthropicAdapter_1 = require("./anthropicAdapter");
 const modelDiscovery_1 = require("./modelDiscovery");
 const reasoningPolicy_1 = require("./reasoningPolicy");
-exports.DEFAULT_SUBAGENT_ROUTING_CONFIG = {
-    defaultModel: '',
-    overrideTiers: true,
-    exemptBrowser: true,
-};
+exports.SUBAGENT_TIER_KEYS = ['inherit', 'flash_lite', 'flash', 'pro'];
+function createDefaultSubagentRoutingConfig() {
+    return {
+        tiers: {
+            inherit: { model: '', exemptBrowser: true },
+            flash_lite: { model: '', exemptBrowser: true },
+            flash: { model: '', exemptBrowser: true },
+            pro: { model: '', exemptBrowser: true },
+        },
+    };
+}
+function cloneSubagentRoutingConfig(config) {
+    const base = createDefaultSubagentRoutingConfig();
+    if (!config?.tiers)
+        return base;
+    for (const key of exports.SUBAGENT_TIER_KEYS) {
+        const rule = config.tiers[key];
+        if (!rule)
+            continue;
+        base.tiers[key] = {
+            model: typeof rule.model === 'string' ? rule.model : '',
+            exemptBrowser: typeof rule.exemptBrowser === 'boolean' ? rule.exemptBrowser : true,
+        };
+    }
+    return base;
+}
+exports.DEFAULT_SUBAGENT_ROUTING_CONFIG = createDefaultSubagentRoutingConfig();
 function parseSubagentRoutingConfig(raw) {
+    const result = createDefaultSubagentRoutingConfig();
     const section = asRecord(raw);
     if (!section)
-        return { ...exports.DEFAULT_SUBAGENT_ROUTING_CONFIG };
+        return result;
+    const tiersRaw = asRecord(section.tiers);
+    if (tiersRaw) {
+        for (const key of exports.SUBAGENT_TIER_KEYS) {
+            const tierRec = asRecord(tiersRaw[key]);
+            if (!tierRec)
+                continue;
+            result.tiers[key] = {
+                model: asString(tierRec.model ?? tierRec.default_model ?? tierRec.defaultModel),
+                exemptBrowser: typeof tierRec.exempt_browser === 'boolean'
+                    ? tierRec.exempt_browser
+                    : typeof tierRec.exemptBrowser === 'boolean'
+                        ? tierRec.exemptBrowser
+                        : true,
+            };
+        }
+        return result;
+    }
+    // Legacy flat format migration: `default_model` + `override_tiers` + `exempt_browser`
     const defaultModel = asString(section.default_model ?? section.defaultModel);
     const overrideTiers = typeof section.override_tiers === 'boolean'
         ? section.override_tiers
         : typeof section.overrideTiers === 'boolean'
             ? section.overrideTiers
-            : exports.DEFAULT_SUBAGENT_ROUTING_CONFIG.overrideTiers;
+            : true;
     const exemptBrowser = typeof section.exempt_browser === 'boolean'
         ? section.exempt_browser
         : typeof section.exemptBrowser === 'boolean'
             ? section.exemptBrowser
-            : exports.DEFAULT_SUBAGENT_ROUTING_CONFIG.exemptBrowser;
-    return { defaultModel, overrideTiers, exemptBrowser };
+            : true;
+    if (defaultModel) {
+        result.tiers.inherit = { model: defaultModel, exemptBrowser };
+        if (overrideTiers) {
+            result.tiers.flash_lite = { model: defaultModel, exemptBrowser };
+            result.tiers.flash = { model: defaultModel, exemptBrowser };
+            result.tiers.pro = { model: defaultModel, exemptBrowser };
+        }
+    }
+    return result;
 }
 function asRecord(value) {
     return value && typeof value === 'object' && !Array.isArray(value) ? value : undefined;

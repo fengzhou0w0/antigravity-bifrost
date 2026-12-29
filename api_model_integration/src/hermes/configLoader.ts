@@ -63,20 +63,46 @@ export interface RedactedHermesModel {
   source: 'model' | 'providers' | 'custom_providers';
 }
 
-export interface HermesSubagentRoutingConfig {
-  /** Configured custom model name (e.g. `models/hermes/...`) or empty string to follow Antigravity native behavior. */
-  defaultModel: string;
-  /** When true, also reroute built-in tiers (`flash` / `flash_lite` / `pro`) to `defaultModel`. */
-  overrideTiers: boolean;
-  /** When true, leave `browser` subagents on native vision models. */
+export const SUBAGENT_TIER_KEYS = ['inherit', 'flash_lite', 'flash', 'pro'] as const;
+export type SubagentTierKey = (typeof SUBAGENT_TIER_KEYS)[number];
+
+export interface HermesSubagentTierRule {
+  /** Configured custom model name (`models/hermes/...`) or official target (`native:<id>`), or empty string to follow Antigravity native behavior. */
+  model: string;
+  /** When true, leave `browser` subagents on native vision models for this tier. */
   exemptBrowser: boolean;
 }
 
-export const DEFAULT_SUBAGENT_ROUTING_CONFIG: HermesSubagentRoutingConfig = {
-  defaultModel: '',
-  overrideTiers: true,
-  exemptBrowser: true,
-};
+export interface HermesSubagentRoutingConfig {
+  tiers: Record<SubagentTierKey, HermesSubagentTierRule>;
+}
+
+export function createDefaultSubagentRoutingConfig(): HermesSubagentRoutingConfig {
+  return {
+    tiers: {
+      inherit: { model: '', exemptBrowser: true },
+      flash_lite: { model: '', exemptBrowser: true },
+      flash: { model: '', exemptBrowser: true },
+      pro: { model: '', exemptBrowser: true },
+    },
+  };
+}
+
+export function cloneSubagentRoutingConfig(config?: HermesSubagentRoutingConfig): HermesSubagentRoutingConfig {
+  const base = createDefaultSubagentRoutingConfig();
+  if (!config?.tiers) return base;
+  for (const key of SUBAGENT_TIER_KEYS) {
+    const rule = config.tiers[key];
+    if (!rule) continue;
+    base.tiers[key] = {
+      model: typeof rule.model === 'string' ? rule.model : '',
+      exemptBrowser: typeof rule.exemptBrowser === 'boolean' ? rule.exemptBrowser : true,
+    };
+  }
+  return base;
+}
+
+export const DEFAULT_SUBAGENT_ROUTING_CONFIG: HermesSubagentRoutingConfig = createDefaultSubagentRoutingConfig();
 
 export interface HermesConfigSnapshot {
   dataDirectory: string;
@@ -91,22 +117,49 @@ export interface HermesConfigSnapshot {
 }
 
 function parseSubagentRoutingConfig(raw: unknown): HermesSubagentRoutingConfig {
+  const result = createDefaultSubagentRoutingConfig();
   const section = asRecord(raw);
-  if (!section) return { ...DEFAULT_SUBAGENT_ROUTING_CONFIG };
+  if (!section) return result;
+  const tiersRaw = asRecord(section.tiers);
+  if (tiersRaw) {
+    for (const key of SUBAGENT_TIER_KEYS) {
+      const tierRec = asRecord(tiersRaw[key]);
+      if (!tierRec) continue;
+      result.tiers[key] = {
+        model: asString(tierRec.model ?? tierRec.default_model ?? tierRec.defaultModel),
+        exemptBrowser:
+          typeof tierRec.exempt_browser === 'boolean'
+            ? tierRec.exempt_browser
+            : typeof tierRec.exemptBrowser === 'boolean'
+              ? tierRec.exemptBrowser
+              : true,
+      };
+    }
+    return result;
+  }
+  // Legacy flat format migration: `default_model` + `override_tiers` + `exempt_browser`
   const defaultModel = asString(section.default_model ?? section.defaultModel);
   const overrideTiers =
     typeof section.override_tiers === 'boolean'
       ? section.override_tiers
       : typeof section.overrideTiers === 'boolean'
         ? section.overrideTiers
-        : DEFAULT_SUBAGENT_ROUTING_CONFIG.overrideTiers;
+        : true;
   const exemptBrowser =
     typeof section.exempt_browser === 'boolean'
       ? section.exempt_browser
       : typeof section.exemptBrowser === 'boolean'
         ? section.exemptBrowser
-        : DEFAULT_SUBAGENT_ROUTING_CONFIG.exemptBrowser;
-  return { defaultModel, overrideTiers, exemptBrowser };
+        : true;
+  if (defaultModel) {
+    result.tiers.inherit = { model: defaultModel, exemptBrowser };
+    if (overrideTiers) {
+      result.tiers.flash_lite = { model: defaultModel, exemptBrowser };
+      result.tiers.flash = { model: defaultModel, exemptBrowser };
+      result.tiers.pro = { model: defaultModel, exemptBrowser };
+    }
+  }
+  return result;
 }
 
 function asRecord(value: unknown): Record<string, unknown> | undefined {

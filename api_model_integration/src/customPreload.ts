@@ -51,10 +51,15 @@ interface LiveRefreshUiResult {
   reason?: string;
 }
 
-interface SubagentRoutingUiConfig {
-  defaultModel: string;
-  overrideTiers: boolean;
+type SubagentTierKey = 'inherit' | 'flash_lite' | 'flash' | 'pro';
+
+interface SubagentTierRuleUi {
+  model: string;
   exemptBrowser: boolean;
+}
+
+interface SubagentRoutingUiConfig {
+  tiers: Record<SubagentTierKey, SubagentTierRuleUi>;
 }
 
 interface SubagentModelLevelOption {
@@ -1016,13 +1021,43 @@ window.addEventListener('DOMContentLoaded', () => {
   }
 
   function renderSubagentRoutingCard(container: HTMLElement, models: HermesModelSummary[]): void {
-    const cfg: SubagentRoutingUiConfig = lastStatus?.subagentRouting || {
-      defaultModel: '',
-      overrideTiers: true,
-      exemptBrowser: true,
+    const TIER_DEFS: { key: SubagentTierKey; label: string; hint: string }[] = [
+      { key: 'inherit', label: '默认继承', hint: 'inherit' },
+      { key: 'flash_lite', label: 'Flash Lite', hint: 'flash_lite' },
+      { key: 'flash', label: 'Flash', hint: 'flash' },
+      { key: 'pro', label: 'Pro', hint: 'pro' },
+    ];
+    const cloneConfig = (raw?: SubagentRoutingUiConfig): SubagentRoutingUiConfig => ({
+      tiers: {
+        inherit: {
+          model: raw?.tiers?.inherit?.model || '',
+          exemptBrowser: raw?.tiers?.inherit?.exemptBrowser !== false,
+        },
+        flash_lite: {
+          model: raw?.tiers?.flash_lite?.model || '',
+          exemptBrowser: raw?.tiers?.flash_lite?.exemptBrowser !== false,
+        },
+        flash: {
+          model: raw?.tiers?.flash?.model || '',
+          exemptBrowser: raw?.tiers?.flash?.exemptBrowser !== false,
+        },
+        pro: {
+          model: raw?.tiers?.pro?.model || '',
+          exemptBrowser: raw?.tiers?.pro?.exemptBrowser !== false,
+        },
+      },
+    });
+    const countActiveTiers = (state: SubagentRoutingUiConfig) =>
+      TIER_DEFS.filter((t) => Boolean(state.tiers[t.key].model)).length;
+    const statusTextFor = (state: SubagentRoutingUiConfig) => {
+      const n = countActiveTiers(state);
+      return n > 0 ? `已启用 ${n} 项接管` : '全部跟随原生';
     };
-    let lastSaved: SubagentRoutingUiConfig = { ...cfg };
+
+    const cfg = cloneConfig(lastStatus?.subagentRouting);
+    let lastSaved = cloneConfig(cfg);
     let saveSeq = 0;
+    let isBusy = false;
 
     // Keep LEVEL_ORDER, LEVEL_LABELS, and LEVEL_SUFFIX_RE in sync with src/proxy/subagentModels.ts.
     const LEVEL_ORDER = ['default', 'low', 'medium', 'high', 'xhigh', 'max'];
@@ -1085,8 +1120,8 @@ window.addEventListener('DOMContentLoaded', () => {
 
     const title = element('div', 'agy-inline');
     title.style.justifyContent = 'space-between';
-    title.append(element('strong', '', '子代理默认模型（Subagent 路由）'));
-    const saveHint = element('span', 'agy-muted', cfg.defaultModel ? '已启用接管' : '跟随原生');
+    title.append(element('strong', '', '子代理按档位路由（Subagent）'));
+    const saveHint = element('span', 'agy-muted', statusTextFor(cfg));
     saveHint.id = 'agy-subagent-status';
     title.append(saveHint);
     card.append(title);
@@ -1094,183 +1129,76 @@ window.addEventListener('DOMContentLoaded', () => {
     const desc = element(
       'p',
       'agy-muted',
-      '可选择官方模型或自定义模型来接管新派发的子代理（例如用官方 Gemini Helium 替代默认的 Hydrogen）；目标模型失效或被禁用时自动回退原生。',
+      '为每个内置档位单独指定接管模型（支持官方模型和自定义模型）及思考档位；目标模型失效或被禁用时自动回退原生。',
     );
-    desc.style.margin = '4px 0 8px';
+    desc.style.margin = '4px 0 10px';
     card.append(desc);
 
-    const selectRow = element('div', 'agy-inline');
-    selectRow.style.gap = '8px';
-    selectRow.style.marginBottom = '8px';
-
-    const familySelect = element('select', 'agy-select');
-    familySelect.id = 'agy-subagent-default-family';
-    familySelect.style.flex = '1';
-    familySelect.setAttribute('aria-label', '子代理默认模型');
-
-    const levelSelect = element('select', 'agy-select');
-    levelSelect.id = 'agy-subagent-default-level';
-    levelSelect.style.minWidth = '115px';
-    levelSelect.setAttribute('aria-label', '思考档位');
-
-    const defaultOpt = element('option', '', '跟随 Antigravity 原生（不接管）');
-    defaultOpt.value = '';
-    familySelect.append(defaultOpt);
-
-    if (officialFamilies.length) {
-      const officialGroup = element('optgroup', '');
-      officialGroup.label = '官方模型';
-      for (const g of officialFamilies) {
-        const opt = element('option', '', g.familyLabel);
-        opt.value = g.familyKey;
-        officialGroup.append(opt);
-      }
-      familySelect.append(officialGroup);
+    interface RowHandle {
+      key: SubagentTierKey;
+      familySelect: HTMLSelectElement;
+      levelSelect: HTMLSelectElement;
+      browserCheck: HTMLInputElement;
+      browserLabel: HTMLLabelElement;
+      staleOption: HTMLOptionElement | null;
+      syncDisabled: () => void;
+      populateLevels: (familyKey: string, preferredLevelKey?: string, exactValue?: string) => void;
+      currentLevelKey: () => string | undefined;
+      getRule: () => SubagentTierRuleUi;
+      applyRule: (rule: SubagentTierRuleUi) => void;
     }
 
-    if (customFamilies.length) {
-      const customGroup = element('optgroup', '');
-      customGroup.label = '自定义模型';
-      for (const g of customFamilies) {
-        const opt = element('option', '', g.familyLabel);
-        opt.value = g.familyKey;
-        customGroup.append(opt);
+    const rows: RowHandle[] = [];
+    const buildFamilyOptions = (select: HTMLSelectElement, savedModel: string): HTMLOptionElement | null => {
+      const defaultOpt = element('option', '', '跟随 Antigravity 原生');
+      defaultOpt.value = '';
+      select.append(defaultOpt);
+
+      if (officialFamilies.length) {
+        const officialGroup = element('optgroup', '');
+        officialGroup.label = '官方模型';
+        for (const g of officialFamilies) {
+          const opt = element('option', '', g.familyLabel);
+          opt.value = g.familyKey;
+          officialGroup.append(opt);
+        }
+        select.append(officialGroup);
       }
-      familySelect.append(customGroup);
-    }
 
-    let staleOption: HTMLOptionElement | null = null;
-    if (cfg.defaultModel && !valueToFamily.has(cfg.defaultModel)) {
-      staleOption = element('option', '', `${cfg.defaultModel}（当前未启用，自动回退原生）`);
-      staleOption.value = `${STALE_PREFIX}${cfg.defaultModel}`;
-      familySelect.append(staleOption);
-    }
+      if (customFamilies.length) {
+        const customGroup = element('optgroup', '');
+        customGroup.label = '自定义模型';
+        for (const g of customFamilies) {
+          const opt = element('option', '', g.familyLabel);
+          opt.value = g.familyKey;
+          customGroup.append(opt);
+        }
+        select.append(customGroup);
+      }
 
-    let isBusy = false;
-    const syncLevelDisabled = () => {
-      const selectedFamily = familySelect.value;
-      const group = familyByKey.get(selectedFamily);
-      levelSelect.disabled = isBusy || !group || group.levels.length <= 1;
+      if (savedModel && !valueToFamily.has(savedModel)) {
+        const staleOpt = element('option', '', `${savedModel}（当前未启用，自动回退原生）`);
+        staleOpt.value = `${STALE_PREFIX}${savedModel}`;
+        select.append(staleOpt);
+        return staleOpt;
+      }
+      return null;
     };
-
-    const populateLevelOptions = (familyKey: string, preferredLevelKey?: string, exactValue?: string) => {
-      levelSelect.replaceChildren();
-      const group = familyByKey.get(familyKey);
-      if (!group || !group.levels.length) {
-        const emptyOpt = element('option', '', '默认');
-        emptyOpt.value = '';
-        levelSelect.append(emptyOpt);
-        levelSelect.value = '';
-        syncLevelDisabled();
-        return;
-      }
-      for (const lvl of group.levels) {
-        const opt = element('option', '', lvl.levelLabel);
-        opt.value = lvl.value;
-        levelSelect.append(opt);
-      }
-      let target = exactValue ? group.levels.find((l) => l.value === exactValue) : undefined;
-      if (!target && preferredLevelKey) {
-        target = group.levels.find((l) => l.levelKey === preferredLevelKey);
-      }
-      if (!target) {
-        target =
-          group.levels.find((l) => l.levelKey === 'medium') ||
-          group.levels.find((l) => l.levelKey === 'high') ||
-          group.levels[0];
-      }
-      levelSelect.value = target.value;
-      syncLevelDisabled();
-    };
-
-    const currentLevelKey = () => {
-      const hit = valueToFamily.get(levelSelect.value);
-      return hit?.levelKey;
-    };
-
-    const resolveSelectedModelValue = (): string => {
-      const fk = familySelect.value;
-      if (!fk) return '';
-      if (fk.startsWith(STALE_PREFIX)) return fk.slice(STALE_PREFIX.length);
-      return levelSelect.value || '';
-    };
-
-    const applyControls = (state: SubagentRoutingUiConfig) => {
-      const modelVal = state.defaultModel || '';
-      const mapped = modelVal ? valueToFamily.get(modelVal) : undefined;
-      if (!modelVal) {
-        familySelect.value = '';
-        populateLevelOptions('');
-      } else if (mapped) {
-        familySelect.value = mapped.familyKey;
-        populateLevelOptions(mapped.familyKey, mapped.levelKey, modelVal);
-      } else if (staleOption && staleOption.value === `${STALE_PREFIX}${modelVal}`) {
-        familySelect.value = staleOption.value;
-        populateLevelOptions('');
-      } else {
-        familySelect.value = '';
-        populateLevelOptions('');
-      }
-      overrideCheck.checked = state.overrideTiers;
-      browserCheck.checked = state.exemptBrowser;
-    };
-
-    selectRow.append(familySelect, levelSelect);
-    card.append(selectRow);
-
-    const checksRow = element('div', 'agy-inline');
-    checksRow.style.gap = '14px';
-    checksRow.style.flexWrap = 'wrap';
-
-    const overrideLabel = element('label', 'agy-inline agy-muted');
-    overrideLabel.style.gap = '6px';
-    overrideLabel.style.cursor = 'pointer';
-    const overrideCheck = element('input');
-    overrideCheck.type = 'checkbox';
-    overrideCheck.id = 'agy-subagent-override-tiers';
-    overrideCheck.checked = cfg.overrideTiers;
-    overrideLabel.append(
-      overrideCheck,
-      element('span', '', '同时接管内置档位（flash / flash_lite / pro，开启后所有子代理均切到上方所选模型）'),
-    );
-
-    const browserLabel = element('label', 'agy-inline agy-muted');
-    browserLabel.style.gap = '6px';
-    browserLabel.style.cursor = 'pointer';
-    const browserCheck = element('input');
-    browserCheck.type = 'checkbox';
-    browserCheck.id = 'agy-subagent-exempt-browser';
-    browserCheck.checked = cfg.exemptBrowser;
-    browserLabel.append(browserCheck, element('span', '', '浏览器子代理保持原生模型（推荐开启）'));
-
-    checksRow.append(overrideLabel, browserLabel);
-    card.append(checksRow);
-
-    const browserHint = element(
-      'p',
-      'agy-muted',
-      '提示：浏览器子代理需要识别网页截图；若接管模型不支持看图，取消勾选会导致网页操作失败。若接管模型本身支持看图（如官方 Gemini / Claude），可按需取消。',
-    );
-    browserHint.style.margin = '6px 0 0';
-    browserHint.style.fontSize = '12px';
-    card.append(browserHint);
-
-    applyControls(cfg);
 
     const setBusy = (busy: boolean) => {
       isBusy = busy;
-      familySelect.disabled = busy;
-      overrideCheck.disabled = busy;
-      browserCheck.disabled = busy;
-      syncLevelDisabled();
+      for (const r of rows) r.syncDisabled();
     };
 
     const persist = async () => {
       const seq = ++saveSeq;
       const next: SubagentRoutingUiConfig = {
-        defaultModel: resolveSelectedModelValue(),
-        overrideTiers: overrideCheck.checked,
-        exemptBrowser: browserCheck.checked,
+        tiers: {
+          inherit: rows[0].getRule(),
+          flash_lite: rows[1].getRule(),
+          flash: rows[2].getRule(),
+          pro: rows[3].getRule(),
+        },
       };
       setBusy(true);
       saveHint.textContent = '保存中...';
@@ -1279,25 +1207,26 @@ window.addEventListener('DOMContentLoaded', () => {
         const res = await hermesAPI.saveSubagentRouting(next);
         if (seq !== saveSeq) return;
         if (res?.success && res.subagentRouting) {
-          lastSaved = { ...res.subagentRouting };
-          if (lastStatus) lastStatus.subagentRouting = res.subagentRouting;
+          const saved = cloneConfig(res.subagentRouting);
+          lastSaved = saved;
+          if (lastStatus) lastStatus.subagentRouting = saved;
           if (res.status) lastStatus = res.status;
-          if (staleOption && `${STALE_PREFIX}${res.subagentRouting.defaultModel}` !== staleOption.value) {
-            staleOption.remove();
-            staleOption = null;
+          for (const r of rows) {
+            if (r.staleOption && `${STALE_PREFIX}${saved.tiers[r.key].model}` !== r.staleOption.value) {
+              r.staleOption.remove();
+              r.staleOption = null;
+            }
           }
-          saveHint.textContent = res.subagentRouting.defaultModel
-            ? '已保存，新派发的子代理立即生效'
-            : '已保存（跟随原生）';
+          saveHint.textContent = `已保存（${statusTextFor(saved)}）`;
           saveHint.className = 'agy-muted';
         } else {
-          applyControls(lastSaved);
+          for (const r of rows) r.applyRule(lastSaved.tiers[r.key]);
           saveHint.textContent = `保存失败：${res?.error || '未知错误'}`;
           saveHint.className = 'agy-muted agy-error';
         }
       } catch (err) {
         if (seq !== saveSeq) return;
-        applyControls(lastSaved);
+        for (const r of rows) r.applyRule(lastSaved.tiers[r.key]);
         saveHint.textContent = `保存失败：${err instanceof Error ? err.message : String(err)}`;
         saveHint.className = 'agy-muted agy-error';
       } finally {
@@ -1305,14 +1234,145 @@ window.addEventListener('DOMContentLoaded', () => {
       }
     };
 
-    familySelect.addEventListener('change', () => {
-      const prevLevel = currentLevelKey();
-      populateLevelOptions(familySelect.value, prevLevel);
-      void persist();
-    });
-    levelSelect.addEventListener('change', () => void persist());
-    overrideCheck.addEventListener('change', () => void persist());
-    browserCheck.addEventListener('change', () => void persist());
+    for (const def of TIER_DEFS) {
+      const rowEl = element('div', 'agy-inline');
+      rowEl.style.gap = '8px';
+      rowEl.style.marginBottom = '8px';
+      rowEl.style.flexWrap = 'wrap';
+      rowEl.setAttribute('data-subagent-tier', def.key);
+
+      const labelWrap = element('div', '');
+      labelWrap.style.minWidth = '106px';
+      labelWrap.style.flexShrink = '0';
+      const labelMain = element('span', '', def.label);
+      labelMain.style.fontWeight = '600';
+      labelMain.style.fontSize = '12px';
+      const labelSub = element('span', 'agy-muted', ` ${def.hint}`);
+      labelSub.style.fontSize = '11px';
+      labelWrap.append(labelMain, labelSub);
+
+      const familySelect = element('select', 'agy-select');
+      familySelect.id = `agy-subagent-tier-${def.key}-family`;
+      familySelect.style.flex = '1';
+      familySelect.style.minWidth = '170px';
+      familySelect.setAttribute('aria-label', `${def.label} 模型`);
+
+      const levelSelect = element('select', 'agy-select');
+      levelSelect.id = `agy-subagent-tier-${def.key}-level`;
+      levelSelect.style.minWidth = '105px';
+      levelSelect.setAttribute('aria-label', `${def.label} 思考档位`);
+
+      const browserLabel = element('label', 'agy-inline agy-muted');
+      browserLabel.style.gap = '5px';
+      browserLabel.style.flexShrink = '0';
+      browserLabel.style.fontSize = '12px';
+      const browserCheck = element('input');
+      browserCheck.type = 'checkbox';
+      browserCheck.id = `agy-subagent-tier-${def.key}-exempt-browser`;
+      browserLabel.append(browserCheck, element('span', '', '浏览器保持原生'));
+
+      const staleOption = buildFamilyOptions(familySelect, cfg.tiers[def.key].model);
+
+      const handle: RowHandle = {
+        key: def.key,
+        familySelect,
+        levelSelect,
+        browserCheck,
+        browserLabel,
+        staleOption,
+        syncDisabled: () => {
+          const fk = familySelect.value;
+          const isFollowingNative = !fk;
+          const group = familyByKey.get(fk);
+          familySelect.disabled = isBusy;
+          levelSelect.disabled = isBusy || !group || group.levels.length <= 1;
+          browserCheck.disabled = isBusy || isFollowingNative;
+          browserLabel.style.opacity = browserCheck.disabled ? '0.55' : '1';
+          browserLabel.style.cursor = browserCheck.disabled ? 'not-allowed' : 'pointer';
+        },
+        populateLevels: (familyKey: string, preferredLevelKey?: string, exactValue?: string) => {
+          levelSelect.replaceChildren();
+          const group = familyByKey.get(familyKey);
+          if (!group || !group.levels.length) {
+            const emptyOpt = element('option', '', '默认');
+            emptyOpt.value = '';
+            levelSelect.append(emptyOpt);
+            levelSelect.value = '';
+            handle.syncDisabled();
+            return;
+          }
+          for (const lvl of group.levels) {
+            const opt = element('option', '', lvl.levelLabel);
+            opt.value = lvl.value;
+            levelSelect.append(opt);
+          }
+          let target = exactValue ? group.levels.find((l) => l.value === exactValue) : undefined;
+          if (!target && preferredLevelKey) {
+            target = group.levels.find((l) => l.levelKey === preferredLevelKey);
+          }
+          if (!target) {
+            target =
+              group.levels.find((l) => l.levelKey === 'medium') ||
+              group.levels.find((l) => l.levelKey === 'high') ||
+              group.levels[0];
+          }
+          levelSelect.value = target.value;
+          handle.syncDisabled();
+        },
+        currentLevelKey: () => valueToFamily.get(levelSelect.value)?.levelKey,
+        getRule: () => {
+          const fk = familySelect.value;
+          const model = !fk ? '' : fk.startsWith(STALE_PREFIX) ? fk.slice(STALE_PREFIX.length) : levelSelect.value || '';
+          return {
+            model,
+            exemptBrowser: browserCheck.checked,
+          };
+        },
+        applyRule: (rule: SubagentTierRuleUi) => {
+          const modelVal = rule.model || '';
+          const mapped = modelVal ? valueToFamily.get(modelVal) : undefined;
+          if (!modelVal) {
+            familySelect.value = '';
+            handle.populateLevels('');
+          } else if (mapped) {
+            familySelect.value = mapped.familyKey;
+            handle.populateLevels(mapped.familyKey, mapped.levelKey, modelVal);
+          } else if (handle.staleOption && handle.staleOption.value === `${STALE_PREFIX}${modelVal}`) {
+            familySelect.value = handle.staleOption.value;
+            handle.populateLevels('');
+          } else {
+            familySelect.value = '';
+            handle.populateLevels('');
+          }
+          browserCheck.checked = rule.exemptBrowser;
+          handle.syncDisabled();
+        },
+      };
+
+      handle.applyRule(cfg.tiers[def.key]);
+
+      familySelect.addEventListener('change', () => {
+        const prevLevel = handle.currentLevelKey();
+        handle.populateLevels(familySelect.value, prevLevel);
+        handle.syncDisabled();
+        void persist();
+      });
+      levelSelect.addEventListener('change', () => void persist());
+      browserCheck.addEventListener('change', () => void persist());
+
+      rowEl.append(labelWrap, familySelect, levelSelect, browserLabel);
+      card.append(rowEl);
+      rows.push(handle);
+    }
+
+    const browserHint = element(
+      'p',
+      'agy-muted',
+      '提示：浏览器子代理需要识别网页截图，接管模型不支持看图时建议保持勾选；选择「跟随 Antigravity 原生」后，对应行的「浏览器保持原生」会自动禁用。',
+    );
+    browserHint.style.margin = '4px 0 0';
+    browserHint.style.fontSize = '12px';
+    card.append(browserHint);
 
     container.append(card);
   }
@@ -1329,8 +1389,16 @@ window.addEventListener('DOMContentLoaded', () => {
 
     const logicalGroups = groupLogicalModels(models);
     const hasNativeFamilies = (lastStatus?.nativeSubagentModels?.length ?? 0) > 0;
+    const savedTiers = lastStatus?.subagentRouting?.tiers;
+    const hasConfiguredSubagentTier = Boolean(
+      savedTiers &&
+        (savedTiers.inherit?.model ||
+          savedTiers.flash_lite?.model ||
+          savedTiers.flash?.model ||
+          savedTiers.pro?.model),
+    );
     if (!logicalGroups.length) {
-      if (hasNativeFamilies || lastStatus?.subagentRouting?.defaultModel) {
+      if (hasNativeFamilies || hasConfiguredSubagentTier) {
         renderSubagentRoutingCard(container, models);
       }
       container.append(

@@ -1181,27 +1181,32 @@ function updateModelConfig(dataDirectory, input) {
 }
 function getSubagentRoutingConfig(dataDirectory) {
     const snap = (0, configLoader_1.loadHermesModels)(dataDirectory);
-    return snap.subagentRouting ? { ...snap.subagentRouting } : { ...configLoader_1.DEFAULT_SUBAGENT_ROUTING_CONFIG };
+    return (0, configLoader_1.cloneSubagentRoutingConfig)(snap.subagentRouting);
 }
 function saveSubagentRoutingConfig(dataDirectory, input) {
     const { yamlPath, doc, header } = resolveWritableYamlPath(dataDirectory);
-    const current = getSubagentRoutingConfig(dataDirectory);
-    const next = {
-        defaultModel: typeof input.defaultModel === 'string' ? input.defaultModel.trim() : current.defaultModel,
-        overrideTiers: typeof input.overrideTiers === 'boolean' ? input.overrideTiers : current.overrideTiers,
-        exemptBrowser: typeof input.exemptBrowser === 'boolean' ? input.exemptBrowser : current.exemptBrowser,
-    };
-    if (!next.defaultModel &&
-        next.overrideTiers === configLoader_1.DEFAULT_SUBAGENT_ROUTING_CONFIG.overrideTiers &&
-        next.exemptBrowser === configLoader_1.DEFAULT_SUBAGENT_ROUTING_CONFIG.exemptBrowser) {
+    const next = getSubagentRoutingConfig(dataDirectory);
+    const yamlTiers = {};
+    for (const key of configLoader_1.SUBAGENT_TIER_KEYS) {
+        const incoming = input.tiers?.[key];
+        const currentRule = next.tiers[key];
+        const merged = {
+            model: typeof incoming?.model === 'string' ? incoming.model.trim() : currentRule.model,
+            exemptBrowser: typeof incoming?.exemptBrowser === 'boolean' ? incoming.exemptBrowser : currentRule.exemptBrowser,
+        };
+        next.tiers[key] = merged;
+        if (merged.model || merged.exemptBrowser !== true) {
+            yamlTiers[key] = {
+                model: merged.model,
+                exempt_browser: merged.exemptBrowser,
+            };
+        }
+    }
+    if (Object.keys(yamlTiers).length === 0) {
         delete doc.subagent_routing;
     }
     else {
-        doc.subagent_routing = {
-            default_model: next.defaultModel,
-            override_tiers: next.overrideTiers,
-            exempt_browser: next.exemptBrowser,
-        };
+        doc.subagent_routing = { tiers: yamlTiers };
     }
     writeYamlDoc(yamlPath, doc, header);
     return next;
@@ -1215,7 +1220,7 @@ function getYamlAndEnvSummary(dataDirectory) {
         envExists: snap.envExists,
         warnings: snap.warnings,
         models: snap.redactedModels,
-        subagentRouting: snap.subagentRouting ? { ...snap.subagentRouting } : { ...configLoader_1.DEFAULT_SUBAGENT_ROUTING_CONFIG },
+        subagentRouting: (0, configLoader_1.cloneSubagentRoutingConfig)(snap.subagentRouting),
     };
 }
 //# sourceMappingURL=configWriter.js.map

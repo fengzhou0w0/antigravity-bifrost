@@ -4,12 +4,19 @@ export declare class SubagentRoutingError extends Error {
     readonly status: number;
     constructor(message: string, status?: number);
 }
+export type SubagentTierKey = 'inherit' | 'flash_lite' | 'flash' | 'pro';
+export interface SubagentTierPolicy {
+    /** Configured custom model (`models/hermes/...`) or official target (`native:<id>`). */
+    model?: string;
+    /** When true, leave `browser` subagents on native vision models for this tier. */
+    exemptBrowser?: boolean;
+}
 export interface SubagentRoutingPolicy {
-    /** Configured custom model selector to use when policy applies. */
+    /** Per-tier routing rules (`inherit`, `flash_lite`, `flash`, `pro`). */
+    tiers?: Partial<Record<SubagentTierKey, SubagentTierPolicy>>;
+    /** Legacy flat fallback fields kept for backwards compatibility. */
     defaultModel?: string;
-    /** When true, also reroute built-in tiers (`flash` / `flash_lite` / `pro`). */
     overrideTiers?: boolean;
-    /** When true, leave `browser` subagents on native vision models. */
     exemptBrowser?: boolean;
 }
 export interface SubagentRoutingContext {

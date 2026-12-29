@@ -4,7 +4,13 @@ import { app, ipcMain, shell } from 'electron';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { allocateModelIdentities, NATIVE_MODEL_CAPACITY } from './modelIdentity';
-import { loadHermesModels, type HermesConfigSnapshot } from './hermes/configLoader';
+import {
+  loadHermesModels,
+  SUBAGENT_TIER_KEYS,
+  type HermesConfigSnapshot,
+  type HermesSubagentTierRule,
+  type SubagentTierKey,
+} from './hermes/configLoader';
 import {
   deleteCustomProvider,
   getSubagentRoutingConfig,
@@ -1242,11 +1248,17 @@ export function registerCustomModelHandlers(): void {
   ipcMain.handle('hermes:save-subagent-routing', async (_event, rawInput: unknown) => {
     try {
       const record = asRecord(rawInput);
-      const subagentRouting = saveSubagentRoutingConfig(dataDir, {
-        defaultModel: typeof record.defaultModel === 'string' ? record.defaultModel : undefined,
-        overrideTiers: typeof record.overrideTiers === 'boolean' ? record.overrideTiers : undefined,
-        exemptBrowser: typeof record.exemptBrowser === 'boolean' ? record.exemptBrowser : undefined,
-      });
+      const rawTiers = asRecord(record.tiers);
+      const tiers: Partial<Record<SubagentTierKey, Partial<HermesSubagentTierRule>>> = {};
+      for (const key of SUBAGENT_TIER_KEYS) {
+        const tierRec = asRecord(rawTiers[key]);
+        if (!Object.keys(tierRec).length) continue;
+        tiers[key] = {
+          model: typeof tierRec.model === 'string' ? tierRec.model : undefined,
+          exemptBrowser: typeof tierRec.exemptBrowser === 'boolean' ? tierRec.exemptBrowser : undefined,
+        };
+      }
+      const subagentRouting = saveSubagentRoutingConfig(dataDir, { tiers });
       return {
         success: true,
         subagentRouting,

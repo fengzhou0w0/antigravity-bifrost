@@ -1191,11 +1191,18 @@ function registerCustomModelHandlers() {
     electron_1.ipcMain.handle('hermes:save-subagent-routing', async (_event, rawInput) => {
         try {
             const record = asRecord(rawInput);
-            const subagentRouting = (0, configWriter_1.saveSubagentRoutingConfig)(dataDir, {
-                defaultModel: typeof record.defaultModel === 'string' ? record.defaultModel : undefined,
-                overrideTiers: typeof record.overrideTiers === 'boolean' ? record.overrideTiers : undefined,
-                exemptBrowser: typeof record.exemptBrowser === 'boolean' ? record.exemptBrowser : undefined,
-            });
+            const rawTiers = asRecord(record.tiers);
+            const tiers = {};
+            for (const key of configLoader_1.SUBAGENT_TIER_KEYS) {
+                const tierRec = asRecord(rawTiers[key]);
+                if (!Object.keys(tierRec).length)
+                    continue;
+                tiers[key] = {
+                    model: typeof tierRec.model === 'string' ? tierRec.model : undefined,
+                    exemptBrowser: typeof tierRec.exemptBrowser === 'boolean' ? tierRec.exemptBrowser : undefined,
+                };
+            }
+            const subagentRouting = (0, configWriter_1.saveSubagentRoutingConfig)(dataDir, { tiers });
             return {
                 success: true,
                 subagentRouting,

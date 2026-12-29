@@ -54,35 +54,91 @@ function makeSubagentResponse(
 }
 
 describe('subagent_routing YAML config', () => {
-  it('round-trips subagent_routing config through hermes_models.yaml and removes it when reset to defaults', () => {
+  it('round-trips per-tier subagent_routing config through hermes_models.yaml and removes it when reset to defaults', () => {
     const dir = makeTempDir();
     expect(getSubagentRoutingConfig(dir)).toEqual({
-      defaultModel: '',
-      overrideTiers: true,
-      exemptBrowser: true,
+      tiers: {
+        inherit: { model: '', exemptBrowser: true },
+        flash_lite: { model: '', exemptBrowser: true },
+        flash: { model: '', exemptBrowser: true },
+        pro: { model: '', exemptBrowser: true },
+      },
     });
 
     const saved = saveSubagentRoutingConfig(dir, {
-      defaultModel: 'models/hermes/custom/glm-5.4@medium',
-      overrideTiers: true,
-      exemptBrowser: false,
+      tiers: {
+        inherit: { model: 'models/hermes/custom/glm-5.4@medium', exemptBrowser: false },
+        flash: { model: 'native:gemini-helium-medium', exemptBrowser: true },
+      },
     });
     expect(saved).toEqual({
-      defaultModel: 'models/hermes/custom/glm-5.4@medium',
-      overrideTiers: true,
-      exemptBrowser: false,
+      tiers: {
+        inherit: { model: 'models/hermes/custom/glm-5.4@medium', exemptBrowser: false },
+        flash_lite: { model: '', exemptBrowser: true },
+        flash: { model: 'native:gemini-helium-medium', exemptBrowser: true },
+        pro: { model: '', exemptBrowser: true },
+      },
     });
 
     const snap = loadHermesModels(dir);
     expect(snap.subagentRouting).toEqual(saved);
 
     const reset = saveSubagentRoutingConfig(dir, {
-      defaultModel: '',
-      overrideTiers: true,
-      exemptBrowser: true,
+      tiers: {
+        inherit: { model: '', exemptBrowser: true },
+        flash_lite: { model: '', exemptBrowser: true },
+        flash: { model: '', exemptBrowser: true },
+        pro: { model: '', exemptBrowser: true },
+      },
     });
-    expect(reset.defaultModel).toBe('');
+    expect(reset.tiers.inherit.model).toBe('');
     expect(fs.readFileSync(path.join(dir, 'hermes_models.yaml'), 'utf8')).not.toContain('subagent_routing');
+  });
+
+  it('migrates legacy flat subagent_routing config into per-tier rules', () => {
+    const dir = makeTempDir();
+    fs.writeFileSync(
+      path.join(dir, 'hermes_models.yaml'),
+      [
+        'subagent_routing:',
+        '  default_model: models/hermes/custom/glm-5.4@medium',
+        '  override_tiers: true',
+        '  exempt_browser: false',
+        '',
+      ].join('\n'),
+      'utf8',
+    );
+    const snap = loadHermesModels(dir);
+    expect(snap.subagentRouting).toEqual({
+      tiers: {
+        inherit: { model: 'models/hermes/custom/glm-5.4@medium', exemptBrowser: false },
+        flash_lite: { model: 'models/hermes/custom/glm-5.4@medium', exemptBrowser: false },
+        flash: { model: 'models/hermes/custom/glm-5.4@medium', exemptBrowser: false },
+        pro: { model: 'models/hermes/custom/glm-5.4@medium', exemptBrowser: false },
+      },
+    });
+
+    // When legacy override_tiers was false, only inherit is migrated.
+    fs.writeFileSync(
+      path.join(dir, 'hermes_models.yaml'),
+      [
+        'subagent_routing:',
+        '  default_model: models/hermes/custom/glm-5.4@medium',
+        '  override_tiers: false',
+        '  exempt_browser: true',
+        '',
+      ].join('\n'),
+      'utf8',
+    );
+    const snapInheritOnly = loadHermesModels(dir);
+    expect(snapInheritOnly.subagentRouting).toEqual({
+      tiers: {
+        inherit: { model: 'models/hermes/custom/glm-5.4@medium', exemptBrowser: true },
+        flash_lite: { model: '', exemptBrowser: true },
+        flash: { model: '', exemptBrowser: true },
+        pro: { model: '', exemptBrowser: true },
+      },
+    });
   });
 });
 
@@ -185,6 +241,76 @@ describe('SubagentRoutingBridge policy enforcement', () => {
       exemptBrowser: true,
     });
     expect(String(explicit.Prompt)).toContain('[antigravity-subagent-route:');
+  });
+
+  it('enforces independent per-tier model and exemptBrowser rules', () => {
+    const bridge = new SubagentRoutingBridge();
+    const resolveMixed = (selector: string) =>
+      resolveSubagentModelTarget(
+        [
+          {
+            name: 'models/hermes/custom/glm-5.4@medium',
+            displayName: 'GLM 5.4 (Medium)',
+            externalModelName: 'glm-5.4',
+            provider: 'custom',
+            apiUrl: 'https://example.com/v1',
+            enabled: true,
+          },
+        ] as never[],
+        selector,
+        new Set(['gemini-helium-medium']),
+      );
+
+    const policy: SubagentRoutingPolicy = {
+      tiers: {
+        inherit: { model: '', exemptBrowser: true },
+        flash_lite: { model: 'models/hermes/custom/glm-5.4@medium', exemptBrowser: true },
+        flash: { model: 'native:gemini-helium-medium', exemptBrowser: false },
+        pro: { model: '', exemptBrowser: true },
+      },
+    };
+
+    const run = (model: string | undefined, typeName: string) => {
+      const p = bridge.prepareRequest(
+        {
+          labels: { cascade_id: `conv-tier-${model || 'none'}-${typeName}` },
+          contents: [{ role: 'user', parts: [{ text: 'go' }] }],
+          tools: [{ functionDeclarations: [{ name: 'invoke_subagent', parameters: { type: 'object' } }] }],
+        },
+        resolveMixed,
+      );
+      p.context.policy = policy;
+      const out = bridge.rewriteResponse(makeSubagentResponse(model, typeName, 'Work'), p.context, resolveMixed);
+      return (out.candidates as Array<{ content: { parts: Array<{ functionCall: { args: Record<string, unknown> } }> } }>)[0]
+        .content.parts[0].functionCall.args;
+    };
+
+    // flash_lite routes research to custom, exempts browser
+    expect(String(run('flash_lite', 'research').Prompt)).toContain('[antigravity-subagent-route:');
+    const flashLiteBrowser = run('flash_lite', 'browser');
+    expect(flashLiteBrowser.Model).toBe('flash_lite');
+    expect(String(flashLiteBrowser.Prompt)).not.toContain('[antigravity-subagent-route:');
+
+    // flash routes BOTH research and browser to native:gemini-helium-medium
+    const flashBrowser = run('flash', 'browser');
+    expect(flashBrowser.Model).toBe('inherit');
+    expect(String(flashBrowser.Prompt)).toContain('[antigravity-subagent-route:');
+    const child = bridge.prepareRequest(
+      {
+        labels: { cascade_id: 'conv-child-flash-browser' },
+        contents: [{ role: 'user', parts: [{ text: String(flashBrowser.Prompt) }] }],
+      },
+      resolveMixed,
+    );
+    expect(child.modelName).toBe('native:gemini-helium-medium');
+
+    // pro and inherit remain native
+    const proArgs = run('pro', 'research');
+    expect(proArgs.Model).toBe('pro');
+    expect(String(proArgs.Prompt)).not.toContain('[antigravity-subagent-route:');
+    const inheritArgs = run('inherit', 'research');
+    expect(inheritArgs.Model).toBe('inherit');
+    expect(String(inheritArgs.Prompt)).not.toContain('[antigravity-subagent-route:');
   });
 
   it('routes flash subagents to native:<id> official models via resolveSubagentModelTarget', () => {
