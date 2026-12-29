@@ -77,6 +77,14 @@ export async function diagnose(options = {}) {
       add(service, 'ok', 'Health endpoint responded');
     } catch { add(service, 'info', 'Not reachable. Start this optional service if you intend to use it.'); }
   }
+  const envProxy = Boolean(
+    process.env.HTTP_PROXY || process.env.HTTPS_PROXY || process.env.http_proxy || process.env.https_proxy,
+  );
+  add(
+    'transport',
+    'ok',
+    `Electron net.fetch transport configured (envProxy=${envProxy ? 'on' : 'off'}, NODE_USE_ENV_PROXY=${process.env.NODE_USE_ENV_PROXY || 'unset'})`,
+  );
   if (options.resources) {
     try {
       const info = preflight({ resources: options.resources, dist });

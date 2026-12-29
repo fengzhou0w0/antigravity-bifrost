@@ -6,6 +6,7 @@ import * as path from 'node:path';
 import { runInNewContext } from 'node:vm';
 import * as zlib from 'node:zlib';
 import ts from 'typescript';
+import * as googlePassthrough from '../proxy/googlePassthrough';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import * as modelIdentity from '../modelIdentity';
 import * as customRequest from '../proxy/customRequest';
@@ -103,6 +104,7 @@ async function createProxyFixture(upstream: string, envOverrides: Record<string,
     'electron-log': log,
     './proxy/shared': { startCleanupInterval: vi.fn(), stopCleanupInterval: vi.fn() },
     './proxy/modelUtils': {},
+    './proxy/googlePassthrough': googlePassthrough,
     './proxy/modelCatalog': modelCatalog,
     './modelIdentity': modelIdentity,
     './hermes/configLoader': {

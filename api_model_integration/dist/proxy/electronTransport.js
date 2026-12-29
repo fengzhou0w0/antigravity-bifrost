@@ -1,0 +1,314 @@
+"use strict";
+Object.defineProperty(exports, "__esModule", { value: true });
+exports.DEFAULT_RETRY_DELAYS_MS = exports.DEFAULT_CONTROL_MAX_RETRIES = exports.DEFAULT_CONTROL_RETRY_TIMEOUT_MS = exports.DEFAULT_CONTROL_TIMEOUT_MS = void 0;
+exports.setUpstreamFetcherForTesting = setUpstreamFetcherForTesting;
+exports.resolveUpstreamFetcher = resolveUpstreamFetcher;
+exports.getTransportDiagnostics = getTransportDiagnostics;
+exports.isRetryableFetchError = isRetryableFetchError;
+exports.sanitizeRequestHeaders = sanitizeRequestHeaders;
+exports.fetchUpstreamWithRetry = fetchUpstreamWithRetry;
+exports.buildNodeResponseHeaders = buildNodeResponseHeaders;
+exports.pipeWebResponseToNode = pipeWebResponseToNode;
+exports.DEFAULT_CONTROL_TIMEOUT_MS = 15000;
+exports.DEFAULT_CONTROL_RETRY_TIMEOUT_MS = 20000;
+exports.DEFAULT_CONTROL_MAX_RETRIES = 2;
+exports.DEFAULT_RETRY_DELAYS_MS = [150, 400];
+const HOP_BY_HOP_REQUEST_HEADERS = new Set([
+    'connection',
+    'keep-alive',
+    'proxy-authenticate',
+    'proxy-authorization',
+    'te',
+    'trailers',
+    'transfer-encoding',
+    'upgrade',
+    'proxy-connection',
+    'host',
+    'content-length',
+]);
+const HOP_BY_HOP_RESPONSE_HEADERS = new Set([
+    'connection',
+    'keep-alive',
+    'proxy-authenticate',
+    'proxy-authorization',
+    'te',
+    'trailers',
+    'transfer-encoding',
+    'upgrade',
+    'proxy-connection',
+]);
+let customTestFetcher = null;
+/** Override the upstream fetch implementation for deterministic unit tests. */
+function setUpstreamFetcherForTesting(fetcher) {
+    customTestFetcher = fetcher;
+}
+function tryResolveElectronNetFetch() {
+    try {
+        // eslint-disable-next-line @typescript-eslint/no-require-imports, @typescript-eslint/no-var-requires
+        const electron = require('electron');
+        if (electron?.net && typeof electron.net.fetch === 'function') {
+            return electron.net.fetch.bind(electron.net);
+        }
+    }
+    catch {
+        /* Not running inside Electron main process (e.g. Node unit tests). */
+    }
+    return null;
+}
+function resolveUpstreamFetcher() {
+    if (customTestFetcher) {
+        return { backend: 'custom-test', fetchImpl: customTestFetcher };
+    }
+    const electronFetch = tryResolveElectronNetFetch();
+    if (electronFetch) {
+        return { backend: 'electron-net', fetchImpl: electronFetch };
+    }
+    return { backend: 'global-fetch', fetchImpl: globalThis.fetch.bind(globalThis) };
+}
+function getTransportDiagnostics() {
+    const { backend } = resolveUpstreamFetcher();
+    return {
+        backend,
+        envProxy: Boolean(process.env.HTTP_PROXY || process.env.HTTPS_PROXY || process.env.http_proxy || process.env.https_proxy),
+        nodeUseEnvProxy: process.env.NODE_USE_ENV_PROXY === '1',
+    };
+}
+/**
+ * Determine whether an error from `electron.net.fetch` or Node `fetch` represents
+ * a transient transport failure worth retrying on a fresh attempt.
+ */
+function isRetryableFetchError(error) {
+    if (!error || typeof error !== 'object')
+        return false;
+    const err = error;
+    const name = typeof err.name === 'string' ? err.name : '';
+    const code = typeof err.code === 'string' ? err.code : '';
+    const causeCode = typeof err.cause?.code === 'string' ? err.cause.code : '';
+    const message = typeof err.message === 'string' ? err.message : '';
+    const causeMessage = typeof err.cause?.message === 'string' ? err.cause.message : '';
+    const combinedCode = `${code} ${causeCode}`;
+    const combinedMessage = `${message} ${causeMessage}`;
+    if (/\b(?:ECONNRESET|EPIPE|ECONNABORTED|ETIMEDOUT|UND_ERR_SOCKET|UND_ERR_CONNECT_TIMEOUT|UND_ERR_HEADERS_TIMEOUT|ERR_CONNECTION_RESET|ERR_CONNECTION_CLOSED|ERR_TIMED_OUT|ERR_NETWORK_CHANGED|ERR_SOCKET_NOT_CONNECTED|ERR_HTTP2_PROTOCOL_ERROR)\b/i.test(`${combinedCode} ${combinedMessage}`)) {
+        return true;
+    }
+    if (/socket hang up|socket disconnected before secure TLS|fetch failed|network error/i.test(combinedMessage)) {
+        return true;
+    }
+    // Internal per-attempt timeouts use AbortError / TimeoutError (caller aborts are filtered before calling this).
+    if (name === 'AbortError' || name === 'TimeoutError')
+        return true;
+    return false;
+}
+function collectConnectionTokens(value) {
+    const tokens = new Set();
+    if (!value)
+        return tokens;
+    const list = Array.isArray(value) ? value : [value];
+    for (const item of list) {
+        for (const token of String(item).split(',')) {
+            const normalized = token.trim().toLowerCase();
+            if (normalized)
+                tokens.add(normalized);
+        }
+    }
+    return tokens;
+}
+/** Copy safe request headers for `fetch` / `electron.net.fetch`, stripping hop-by-hop headers. */
+function sanitizeRequestHeaders(raw, options = {}) {
+    const out = {};
+    const dynamicHop = collectConnectionTokens(raw['connection'] ?? raw['Connection']);
+    for (const [key, value] of Object.entries(raw)) {
+        if (value === undefined)
+            continue;
+        const lower = key.toLowerCase();
+        if (HOP_BY_HOP_REQUEST_HEADERS.has(lower) || dynamicHop.has(lower))
+            continue;
+        if (options.dropAcceptEncoding && lower === 'accept-encoding')
+            continue;
+        out[lower] = Array.isArray(value) ? value.join(', ') : String(value);
+    }
+    return out;
+}
+function delay(ms, signal) {
+    if (ms <= 0)
+        return Promise.resolve();
+    return new Promise((resolve, reject) => {
+        if (signal?.aborted) {
+            reject(signal.reason ?? new Error('Aborted'));
+            return;
+        }
+        const timer = setTimeout(() => {
+            signal?.removeEventListener('abort', onAbort);
+            resolve();
+        }, ms);
+        const onAbort = () => {
+            clearTimeout(timer);
+            reject(signal?.reason ?? new Error('Aborted'));
+        };
+        signal?.addEventListener('abort', onAbort, { once: true });
+    });
+}
+function isAbortSignalError(signal) {
+    return Boolean(signal?.aborted);
+}
+/**
+ * Execute an HTTP request using Electron `net.fetch` (or `globalThis.fetch` fallback)
+ * with per-attempt timeout, caller cancellation, and bounded retries for transient errors.
+ */
+async function fetchUpstreamWithRetry(url, init = {}, options = {}) {
+    const { fetchImpl } = resolveUpstreamFetcher();
+    const timeoutMs = options.timeoutMs ?? exports.DEFAULT_CONTROL_TIMEOUT_MS;
+    const retryTimeoutMs = options.retryTimeoutMs ?? exports.DEFAULT_CONTROL_RETRY_TIMEOUT_MS;
+    const maxRetries = Math.max(0, options.maxRetries ?? exports.DEFAULT_CONTROL_MAX_RETRIES);
+    const retryDelaysMs = options.retryDelaysMs ?? exports.DEFAULT_RETRY_DELAYS_MS;
+    const isRetryable = options.isRetryable ?? isRetryableFetchError;
+    const callerSignal = options.signal;
+    for (let attempt = 0; attempt <= maxRetries; attempt++) {
+        if (isAbortSignalError(callerSignal)) {
+            throw callerSignal?.reason ?? Object.assign(new Error('Request aborted by caller'), { name: 'AbortError' });
+        }
+        const attemptTimeoutMs = attempt === 0 ? timeoutMs : retryTimeoutMs;
+        const attemptController = new AbortController();
+        let timedOut = false;
+        const onCallerAbort = () => {
+            attemptController.abort(callerSignal?.reason ?? new Error('Request aborted by caller'));
+        };
+        if (callerSignal) {
+            callerSignal.addEventListener('abort', onCallerAbort, { once: true });
+        }
+        const timer = attemptTimeoutMs > 0
+            ? setTimeout(() => {
+                timedOut = true;
+                attemptController.abort(Object.assign(new Error(`Upstream request timed out after ${attemptTimeoutMs}ms`), {
+                    name: 'TimeoutError',
+                    code: 'ETIMEDOUT',
+                }));
+            }, attemptTimeoutMs)
+            : undefined;
+        try {
+            return await fetchImpl(url, {
+                ...init,
+                signal: attemptController.signal,
+            });
+        }
+        catch (error) {
+            // Never retry when the caller explicitly aborted (e.g. client disconnect / shutdown).
+            if (isAbortSignalError(callerSignal)) {
+                throw error;
+            }
+            const retryable = timedOut || isRetryable(error);
+            if (!retryable || attempt >= maxRetries) {
+                throw error;
+            }
+            const waitMs = retryDelaysMs[attempt] ?? retryDelaysMs[retryDelaysMs.length - 1] ?? 150;
+            options.onRetry?.(attempt + 1, error, waitMs);
+            await delay(waitMs, callerSignal);
+        }
+        finally {
+            if (timer)
+                clearTimeout(timer);
+            if (callerSignal) {
+                callerSignal.removeEventListener('abort', onCallerAbort);
+            }
+        }
+    }
+    throw new Error('Upstream request exhausted retry loop unexpectedly');
+}
+/**
+ * Copy Web `Response` headers to a Node header map.
+ * CRITICAL: Both Chromium `net.fetch` and Node `fetch` transparently decompress
+ * gzip/br/deflate response bodies when reading `webRes.body`. If `content-encoding`
+ * was present on the upstream response, both `content-encoding` and `content-length`
+ * MUST be stripped so downstream clients don't double-decompress or hang on length mismatch.
+ */
+function buildNodeResponseHeaders(headers) {
+    const out = {};
+    const hadContentEncoding = headers.has('content-encoding');
+    const dynamicHop = collectConnectionTokens(headers.get('connection'));
+    headers.forEach((value, key) => {
+        const lower = key.toLowerCase();
+        if (HOP_BY_HOP_RESPONSE_HEADERS.has(lower) || dynamicHop.has(lower))
+            return;
+        if (lower === 'trailer')
+            return;
+        if (hadContentEncoding && (lower === 'content-encoding' || lower === 'content-length'))
+            return;
+        if (lower === 'set-cookie') {
+            const existing = out[lower];
+            if (Array.isArray(existing))
+                existing.push(value);
+            else if (typeof existing === 'string')
+                out[lower] = [existing, value];
+            else
+                out[lower] = value;
+            return;
+        }
+        out[lower] = value;
+    });
+    return out;
+}
+/**
+ * Stream a Web `Response` body directly to a Node `http.ServerResponse` without
+ * buffering the whole payload in memory, handling backpressure and client disconnects.
+ */
+async function pipeWebResponseToNode(webRes, res, options = {}) {
+    if (res.destroyed || res.writableEnded) {
+        void webRes.body?.cancel().catch(() => undefined);
+        return;
+    }
+    const headers = buildNodeResponseHeaders(webRes.headers);
+    if (!res.headersSent) {
+        res.writeHead(options.overrideStatus ?? webRes.status, headers);
+    }
+    if (!webRes.body) {
+        res.end();
+        return;
+    }
+    const reader = webRes.body.getReader();
+    const onClose = () => {
+        if (!res.writableFinished) {
+            void reader.cancel().catch(() => undefined);
+        }
+    };
+    res.once?.('close', onClose);
+    try {
+        while (true) {
+            const { done, value } = await reader.read();
+            if (done)
+                break;
+            if (res.destroyed || res.writableEnded) {
+                await reader.cancel().catch(() => undefined);
+                return;
+            }
+            if (value && value.byteLength > 0) {
+                const canContinue = res.write(value);
+                if (!canContinue) {
+                    await new Promise((resolve) => {
+                        const onDrain = () => {
+                            res.off('close', onDone);
+                            resolve();
+                        };
+                        const onDone = () => {
+                            res.off('drain', onDrain);
+                            resolve();
+                        };
+                        res.once('drain', onDrain);
+                        res.once('close', onDone);
+                    });
+                }
+            }
+        }
+        if (!res.destroyed && !res.writableEnded) {
+            res.end();
+        }
+    }
+    catch {
+        if (!res.destroyed && !res.writableEnded) {
+            res.destroy();
+        }
+    }
+    finally {
+        res.off?.('close', onClose);
+    }
+}
+//# sourceMappingURL=electronTransport.js.map

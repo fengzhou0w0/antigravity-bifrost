@@ -11,6 +11,7 @@ import { tmpdir } from 'node:os';
 import { EventEmitter } from 'node:events';
 import { runInNewContext } from 'node:vm';
 import ts from 'typescript';
+import * as googlePassthrough from '../proxy/googlePassthrough';
 import { detectModelCapabilities, nativeCatalogCapabilities, nativeModelExperiments } from '../proxy/modelUtils';
 import * as modelCatalog from '../proxy/modelCatalog';
 import { runCustomModelRequest } from '../proxy/customRequest';
@@ -94,6 +95,38 @@ function requestModels(
     'electron-log': { info: vi.fn(), warn: vi.fn(), error: vi.fn() },
     './proxy/shared': {},
     './proxy/modelUtils': { detectModelCapabilities, nativeCatalogCapabilities, nativeModelExperiments },
+    './proxy/googlePassthrough': {
+      ...googlePassthrough,
+      forwardCloudCodeCatalogWithTransport: (
+        _req: unknown,
+        res: { writeHead: (s: number, h: Record<string, string>) => void; end: (b: string) => void },
+        _body: Buffer,
+        _target: string,
+        deps: {
+          hasNativeCatalogModels: (c: unknown) => boolean;
+          saveNativeCatalogCache: (c: unknown) => void;
+          getCachedNativeCatalog: () => Record<string, unknown> | undefined;
+          customCloudCodeCatalog: (c: unknown) => Record<string, unknown>;
+        },
+      ) => {
+        if (failure === 'error' || failure === 'timeout' || failure === 'before-headers' || failure === 'upstream-error') {
+          const cached = deps.getCachedNativeCatalog();
+          res.writeHead(200, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify(deps.customCloudCodeCatalog(cached || {})));
+          return;
+        }
+        let parsed: unknown = {};
+        try {
+          parsed = typeof body === 'string' ? JSON.parse(body) : body;
+        } catch {
+          parsed = {};
+        }
+        const effective = deps.hasNativeCatalogModels(parsed) ? parsed : deps.getCachedNativeCatalog() || {};
+        if (deps.hasNativeCatalogModels(parsed)) deps.saveNativeCatalogCache(parsed);
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify(deps.customCloudCodeCatalog(effective)));
+      },
+    },
     './proxy/modelCatalog': modelCatalog,
     './proxy/subagentRouting': subagentRoutingModule,
     './proxy/subagentModels': subagentModels,

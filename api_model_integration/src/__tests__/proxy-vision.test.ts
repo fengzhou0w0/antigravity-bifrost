@@ -13,6 +13,7 @@ import { runInNewContext } from 'node:vm';
 import ts from 'typescript';
 import type { CustomModel } from '../proxy';
 import * as shared from '../proxy/shared';
+import * as googlePassthrough from '../proxy/googlePassthrough';
 import * as modelUtils from '../proxy/modelUtils';
 import * as modelCatalog from '../proxy/modelCatalog';
 import * as modelIdentity from '../modelIdentity';
@@ -73,6 +74,7 @@ async function fixture(models: CustomModel[]) {
     'electron-log': { info: vi.fn(), error: vi.fn(), warn: vi.fn() },
     './proxy/shared': shared,
     './proxy/modelUtils': modelUtils,
+    './proxy/googlePassthrough': googlePassthrough,
     './proxy/modelCatalog': modelCatalog,
     './proxy/subagentRouting': subagentRoutingModule,
     './proxy/subagentModels': subagentModels,

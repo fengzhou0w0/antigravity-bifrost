@@ -9,6 +9,7 @@ import { runInNewContext } from 'node:vm';
 import ts from 'typescript';
 import * as loopbackSecurity from '../proxy/loopbackSecurity';
 import * as shared from '../proxy/shared';
+import * as googlePassthrough from '../proxy/googlePassthrough';
 import * as modelUtils from '../proxy/modelUtils';
 import * as modelCatalog from '../proxy/modelCatalog';
 import * as modelIdentity from '../modelIdentity';
@@ -108,6 +109,7 @@ async function fixture(options: ProxyStartOptions = {}) {
     'electron-log': { info: vi.fn(), warn: vi.fn(), error: vi.fn() },
     './proxy/shared': shared,
     './proxy/modelUtils': modelUtils,
+    './proxy/googlePassthrough': googlePassthrough,
     './proxy/modelCatalog': modelCatalog,
     './modelIdentity': modelIdentity,
     './hermes/configLoader': { loadHermesModels: () => ({ models: fixtureModels, redactedModels: [], warnings: [] }) },

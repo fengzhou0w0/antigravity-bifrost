@@ -1,4 +1,5 @@
 import * as nodeCrypto from 'node:crypto';
+import * as googlePassthrough from '../proxy/googlePassthrough';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import * as http from 'node:http';
 import * as net from 'node:net';
@@ -25,6 +26,7 @@ const dependencies: Record<string, unknown> = {
   'electron-log': { info: vi.fn(), error: vi.fn(), warn: vi.fn() },
   './proxy/shared': { startCleanupInterval: vi.fn(), stopCleanupInterval: vi.fn() },
   './proxy/modelUtils': {},
+  './proxy/googlePassthrough': googlePassthrough,
   './proxy/modelCatalog': {},
   './modelIdentity': {},
   './hermes/configLoader': { loadHermesModels: () => ({ models: [], redactedModels: [], warnings: [] }) },

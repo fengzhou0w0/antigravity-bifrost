@@ -1,4 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import * as googlePassthrough from '../proxy/googlePassthrough';
+import { setUpstreamFetcherForTesting } from '../proxy/electronTransport';
 import * as fs from 'node:fs';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -54,6 +56,7 @@ function loadCustomIpc(options: {
     './hermes/providerRegistry': providerRegistry,
     './proxy/modelCatalog': modelCatalog,
     './proxy/modelUtils': modelUtils,
+    './proxy/googlePassthrough': googlePassthrough,
   };
   const mod = { exports: {} as Record<string, unknown> };
   runInNewContext(customIpcCompiled, {
@@ -760,6 +763,17 @@ describe('live model hot-refresh (no Antigravity restart)', () => {
     }).outputText;
 
     let upstreamCalls = 0;
+    setUpstreamFetcherForTesting(async () => {
+      upstreamCalls++;
+      return new Response(
+        JSON.stringify({
+          models: {
+            'gemini-native-1': { displayName: 'Gemini Native', model: 'MODEL_PLACEHOLDER_M1' },
+          },
+        }),
+        { status: 200, headers: { 'content-type': 'application/json' } },
+      );
+    });
     const httpsMock = {
       request: vi.fn((_url: unknown, _opts: unknown, cb: (res: unknown) => void) => {
         upstreamCalls++;
@@ -796,6 +810,7 @@ describe('live model hot-refresh (no Antigravity restart)', () => {
     const mod = { exports: {} as Record<string, unknown> };
     const reqLocal = (id: string) => {
       if (id === 'https') return httpsMock;
+      if (id === './proxy/googlePassthrough') return googlePassthrough;
       if (id === 'electron-log') return { info: vi.fn(), warn: vi.fn(), error: vi.fn() };
       if (id === 'electron') return { app: { getPath: () => dataDir, getAppPath: () => dataDir } };
       if (id.startsWith('./')) {

@@ -83,8 +83,6 @@ const DEFAULT_SHUTDOWN_GRACE_MS = 1500;
 let shutdownGraceMs = DEFAULT_SHUTDOWN_GRACE_MS;
 let lastNativeCloudCodeCatalog: Record<string, unknown> | undefined;
 let lastCatalogEnabledRoleCandidates: CatalogEnabledRoleCandidates | undefined;
-let lastOrchestratorRoleLog = '';
-let warnedMissingOrchestratorRoleFlag = false;
 let localCatalogFastRefreshUntil = 0;
 const upstreamRequests = new Set<http.ClientRequest>();
 
@@ -144,18 +142,24 @@ import {
 // Model configuration & capability detection
 import { detectModelCapabilities, nativeCatalogCapabilities, nativeModelExperiments } from './proxy/modelUtils';
 import {
+  clearExperimentsCache,
+  forwardCloudCodeCatalogWithTransport,
+  forwardCloudCodeExperimentsWithTransport,
+  isDirectPassthroughPath,
+  passthroughOfficialRequest,
+  stopPassthroughRequests,
+} from './proxy/googlePassthrough';
+import {
   buildCustomGroupedModels,
   catalogDisplayNames,
   catalogModelSlug,
   collectOptedInOrchestratorRoleIds,
-  ensureNativeI18nFlag,
   ensureNonEmptyCatalogRoleIntersection,
   ensureOrchestratorSelectionFlag,
   extractEnabledCatalogRoleCandidates,
   legacyLocalModelSlug,
   localModelSlug,
   mergeCloudCodeCatalog,
-  mergeOrchestratorModelRoles,
   withBuiltInOrchestratorRoles,
   type CatalogEnabledRoleCandidates,
   type GroupedModelSourceItem,
@@ -516,112 +520,6 @@ function isRetryableTransportError(error: unknown): boolean {
   );
 }
 
-/** Forward the native model catalog and add saved models; reuse the last good native catalog on transient failures. */
-function forwardCloudCodeCatalog(
-  req: http.IncomingMessage,
-  res: http.ServerResponse,
-  body: Buffer,
-  targetUrl: string,
-  retriedTransport = false,
-): void {
-  const parsedUrl = new URL(req.url!, targetUrl);
-  const fwdHeaders = forwardingHeaders(req.headers);
-  fwdHeaders['host'] = parsedUrl.host;
-  fwdHeaders['content-length'] = String(body.length);
-  delete fwdHeaders['accept-encoding'];
-
-  let responded = false;
-  const reply = (catalog: unknown = {}, failure?: string) => {
-    if (responded || res.headersSent || res.writableEnded || res.destroyed || res.socket?.destroyed) return;
-    responded = true;
-    let effectiveCatalog = catalog;
-    if (!failure && hasNativeCatalogModels(catalog)) {
-      saveNativeCatalogCache(catalog);
-    } else if (!hasNativeCatalogModels(catalog)) {
-      const reason = failure || 'empty catalog';
-      const cached = getCachedNativeCatalog();
-      if (cached) {
-        effectiveCatalog = cached;
-        log.warn(
-          `[Proxy] Native model catalog unavailable from ${parsedUrl.host} (${reason}); reusing cached native catalog with saved models.`,
-        );
-      } else {
-        // Log the reason: otherwise a missing native list only shows up as a picker with saved models.
-        log.warn(
-          `[Proxy] Native model catalog unavailable from ${parsedUrl.host} (${reason}); listing saved models only.`,
-        );
-      }
-    }
-    res.writeHead(200, { 'Content-Type': 'application/json' });
-    res.end(JSON.stringify(customCloudCodeCatalog(effectiveCatalog)));
-  };
-  let responseReceived = false;
-  const googleReq = https.request(
-    parsedUrl,
-    {
-      method: req.method,
-      headers: fwdHeaders as Record<string, string>,
-      ...(retriedTransport && process.env.NODE_USE_ENV_PROXY !== '1' ? { agent: false } : {}),
-    },
-    (googleRes) => {
-      responseReceived = true;
-      const chunks: Buffer[] = [];
-      let length = 0;
-      googleRes.on('data', (chunk: Buffer | string) => {
-        const bytes = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
-        length += bytes.length;
-        if (length > 8 * 1024 * 1024) {
-          reply({}, 'response larger than 8 MB');
-          googleReq.destroy();
-          return;
-        }
-        chunks.push(bytes);
-      });
-      googleRes.on('error', () => reply({}, 'response error'));
-      googleRes.on('aborted', () => reply({}, 'response aborted'));
-      googleRes.on('end', () => {
-        if (!googleRes.statusCode || googleRes.statusCode < 200 || googleRes.statusCode >= 300) {
-          reply({}, `HTTP ${googleRes.statusCode || 'unknown'}`);
-          return;
-        }
-        try {
-          reply(JSON.parse(Buffer.concat(chunks).toString('utf8')));
-        } catch {
-          reply({}, 'unreadable response');
-        }
-      });
-    },
-  );
-  // Install before headers arrive: an upstream that never sends headers still gets a bounded fallback.
-  googleReq.setTimeout(30_000, () => {
-    reply({}, 'timed out');
-    googleReq.destroy();
-  });
-  googleReq.on('error', (error) => {
-    if (
-      !retriedTransport &&
-      !responseReceived &&
-      !responded &&
-      !stoppingProxy &&
-      !res.destroyed &&
-      !res.writableEnded &&
-      !res.headersSent &&
-      isRetryableTransportError(error)
-    ) {
-      log.warn(
-        `[Proxy] Retrying native model catalog fetch from ${parsedUrl.host} on a fresh connection after ${error.message}`,
-      );
-      forwardCloudCodeCatalog(req, res, body, targetUrl, true);
-      return;
-    }
-    reply({}, error.message);
-  });
-  trackUpstream(googleReq);
-
-  if (body.length > 0) googleReq.write(body);
-  googleReq.end();
-}
-
 /**
  * Catalog IDs to expose in the native Orchestrator/Executor role pickers:
  * always includes extra built-in Antigravity models, plus any enabled custom
@@ -637,128 +535,6 @@ function optedInOrchestratorRoleIds(): OrchestratorRoleIds {
     ? withBuiltInOrchestratorRoles({ orchestrators: [], executors: [] })
     : withBuiltInOrchestratorRoles(collectOptedInOrchestratorRoleIds(models, modelIdentities(models)));
   return ensureNonEmptyCatalogRoleIntersection(baseRoles, lastCatalogEnabledRoleCandidates);
-}
-
-function decodeExperimentsBody(rawBody: Buffer, encodingHeader: string | string[] | undefined): Buffer | undefined {
-  const encoding = Array.isArray(encodingHeader) ? encodingHeader.join(',') : String(encodingHeader || '');
-  const normalized = encoding.trim().toLowerCase();
-  if (!normalized || normalized === 'identity') return rawBody;
-  try {
-    // Lazily load zlib so existing vm-based proxy tests without zlib stubs stay unaffected.
-    // eslint-disable-next-line @typescript-eslint/no-require-imports, @typescript-eslint/no-var-requires
-    const zlib = require('zlib') as typeof import('zlib');
-    const opts = { maxOutputLength: MAX_BUFFERED_RESPONSE_BYTES };
-    if (normalized === 'gzip' || normalized === 'x-gzip') return zlib.gunzipSync(rawBody, opts);
-    if (normalized === 'deflate') return zlib.inflateSync(rawBody, opts);
-    if (normalized === 'br' && typeof zlib.brotliDecompressSync === 'function') {
-      return zlib.brotliDecompressSync(rawBody, opts);
-    }
-  } catch {
-    return undefined;
-  }
-  return undefined;
-}
-
-/** Forward `/v1internal:listExperiments` and append opted-in catalog IDs to `orchestrator-model-roles` only. */
-function forwardCloudCodeExperiments(
-  req: http.IncomingMessage,
-  res: http.ServerResponse,
-  body: Buffer,
-  targetUrl: string,
-  roleIds: OrchestratorRoleIds,
-): void {
-  const parsedUrl = new URL(req.url!, targetUrl);
-  const fwdHeaders = forwardingHeaders(req.headers);
-  fwdHeaders['host'] = parsedUrl.host;
-  fwdHeaders['content-length'] = String(body.length);
-  delete fwdHeaders['accept-encoding'];
-
-  let responded = false;
-  const fail = (status: number, message: string) => {
-    if (responded || stoppingProxy || res.destroyed || res.writableEnded || res.socket?.destroyed) return;
-    responded = true;
-    if (res.headersSent) {
-      res.destroy();
-      return;
-    }
-    res.writeHead(status, { 'Content-Type': 'application/json' });
-    res.end(JSON.stringify({ error: { message } }));
-  };
-
-  const googleReq = https.request(
-    parsedUrl,
-    { method: req.method, headers: fwdHeaders as Record<string, string> },
-    (googleRes) => {
-      const chunks: Buffer[] = [];
-      let length = 0;
-      let overflow = false;
-      googleRes.on('data', (chunk: Buffer | string) => {
-        if (overflow) return;
-        const bytes = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
-        length += bytes.length;
-        if (length > 8 * 1024 * 1024) {
-          overflow = true;
-          fail(502, 'Upstream experiments response exceeded 8 MB');
-          googleReq.destroy();
-          return;
-        }
-        chunks.push(bytes);
-      });
-      googleRes.on('error', () => fail(502, 'Upstream experiments response error'));
-      googleRes.on('aborted', () => fail(502, 'Upstream experiments response aborted'));
-      googleRes.on('end', () => {
-        if (overflow || responded || stoppingProxy || res.destroyed || res.writableEnded || res.socket?.destroyed) {
-          return;
-        }
-        responded = true;
-        const rawBody = Buffer.concat(chunks);
-        const resHeaders = forwardingHeaders(googleRes.headers);
-        let outBody = rawBody;
-        resHeaders['content-length'] = String(rawBody.length);
-        if (googleRes.statusCode && googleRes.statusCode >= 200 && googleRes.statusCode < 300) {
-          const decoded = decodeExperimentsBody(rawBody, googleRes.headers['content-encoding']);
-          if (decoded) {
-            try {
-              const parsed = JSON.parse(decoded.toString('utf8'));
-              const roleMerge = mergeOrchestratorModelRoles(parsed, roleIds);
-              const selectionMerge = ensureOrchestratorSelectionFlag(roleMerge.payload);
-              const i18nMerge = ensureNativeI18nFlag(selectionMerge.payload);
-              if (roleMerge.changed || selectionMerge.changed || i18nMerge.changed) {
-                outBody = Buffer.from(JSON.stringify(i18nMerge.payload), 'utf8');
-                delete resHeaders['content-encoding'];
-                resHeaders['content-length'] = String(outBody.length);
-                const signature = `${roleIds.orchestrators.join(',')}|${roleIds.executors.join(',')}`;
-                if (signature !== lastOrchestratorRoleLog) {
-                  lastOrchestratorRoleLog = signature;
-                  log.info(
-                    `[Proxy] Added native role IDs: orchestrators=${roleIds.orchestrators.join(',') || '-'} executors=${roleIds.executors.join(',') || '-'}`,
-                  );
-                }
-              } else if (!warnedMissingOrchestratorRoleFlag) {
-                warnedMissingOrchestratorRoleFlag = true;
-                log.warn(
-                  '[Proxy] listExperiments did not expose the orchestrator-model-roles flag; custom models stay out of the role pickers.',
-                );
-              }
-            } catch {
-              /* Malformed or non-JSON upstream responses pass through unchanged. */
-            }
-          }
-        }
-        res.writeHead(googleRes.statusCode || 502, resHeaders);
-        res.end(outBody);
-      });
-    },
-  );
-  googleReq.setTimeout(30_000, () => {
-    fail(502, 'Upstream experiments request timed out');
-    googleReq.destroy();
-  });
-  googleReq.on('error', (error) => fail(502, error.message));
-  trackUpstream(googleReq);
-
-  if (body.length > 0) googleReq.write(body);
-  googleReq.end();
 }
 
 function proxyToGoogle(
@@ -2111,7 +1887,13 @@ function handleRequest(req: http.IncomingMessage, res: http.ServerResponse): voi
           return;
         }
       }
-      forwardCloudCodeCatalog(req, res, fullBody, 'https://daily-cloudcode-pa.googleapis.com');
+      void forwardCloudCodeCatalogWithTransport(req, res, fullBody, 'https://daily-cloudcode-pa.googleapis.com', {
+        saveNativeCatalogCache,
+        getCachedNativeCatalog,
+        hasNativeCatalogModels,
+        customCloudCodeCatalog,
+        isShuttingDown: () => Boolean(stoppingProxy),
+      });
       return;
     }
 
@@ -2120,7 +1902,17 @@ function handleRequest(req: http.IncomingMessage, res: http.ServerResponse): voi
       const roleIds = optedInOrchestratorRoleIds();
       if (roleIds.orchestrators.length > 0 || roleIds.executors.length > 0) {
         log.info('[Proxy] Intercepting listExperiments request for opted-in Orchestrator/Executor roles');
-        forwardCloudCodeExperiments(req, res, fullBody, 'https://daily-cloudcode-pa.googleapis.com', roleIds);
+        void forwardCloudCodeExperimentsWithTransport(
+          req,
+          res,
+          fullBody,
+          'https://daily-cloudcode-pa.googleapis.com',
+          roleIds,
+          {
+            ensureOrchestratorSelectionFlag,
+            isShuttingDown: () => Boolean(stoppingProxy),
+          },
+        );
         return;
       }
     }
@@ -2382,6 +2174,15 @@ function handleRequest(req: http.IncomingMessage, res: http.ServerResponse): voi
       }
     }
 
+    // 1c. Zero-buffer streaming passthrough for non-intercepted official control/metadata endpoints.
+    if (isDirectPassthroughPath(requestUrl.pathname)) {
+      void passthroughOfficialRequest(req, res, fullBody, {
+        targetBaseUrl: 'https://daily-cloudcode-pa.googleapis.com',
+        isShuttingDown: () => Boolean(stoppingProxy),
+      });
+      return;
+    }
+
     // 5. Fallback: transparent proxy to Google
     proxyToGoogle(req, res, fullBody);
   });
@@ -2462,6 +2263,7 @@ export function stopProxy(): Promise<void> {
         const timer = setTimeout(() => {
           closingServer.closeAllConnections();
           stopUpstreams();
+          stopPassthroughRequests();
         }, shutdownGraceMs);
         timer.unref();
         closingServer.close(() => {
@@ -2474,6 +2276,8 @@ export function stopProxy(): Promise<void> {
     // A disconnected downstream or buffered catalogue response may leave an
     // upstream alive even after the inbound listener has finished closing.
     stopUpstreams();
+    stopPassthroughRequests();
+    clearExperimentsCache();
     // Final native responses may create routing markers while shutdown drains.
     subagentRouting.clear();
     server = null;

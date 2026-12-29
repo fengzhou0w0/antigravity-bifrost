@@ -12,6 +12,7 @@ import type { CustomModel, ProxyStartOptions } from '../proxy';
 import { listenProxy } from '../proxy/listen';
 import * as modelCatalog from '../proxy/modelCatalog';
 import * as modelIdentity from '../modelIdentity';
+import * as googlePassthrough from '../proxy/googlePassthrough';
 import * as modelUtils from '../proxy/modelUtils';
 import * as customRequest from '../proxy/customRequest';
 import * as shared from '../proxy/shared';
@@ -87,6 +88,7 @@ async function fixture(models: CustomModel[], fallback: string) {
     'electron-log': { info: vi.fn(), error: vi.fn(), warn: vi.fn() },
     './proxy/shared': shared,
     './proxy/modelUtils': modelUtils,
+    './proxy/googlePassthrough': googlePassthrough,
     './proxy/modelCatalog': modelCatalog,
     './modelIdentity': modelIdentity,
     './hermes/configLoader': { loadHermesModels: () => ({ models: models.map((model) => ({ ...model })), redactedModels: [], warnings: [] }) },

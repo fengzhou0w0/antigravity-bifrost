@@ -4,6 +4,7 @@ import * as subagentRoutingModule from '../proxy/subagentRouting';
 import * as subagentModels from '../proxy/subagentModels';
 import * as nativeSubagentResponse from '../proxy/nativeSubagentResponse';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import * as googlePassthrough from '../proxy/googlePassthrough';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { tmpdir } from 'node:os';
@@ -87,6 +88,7 @@ function fixture(fixed = true) {
       modelReasoningContent: new Map(),
     },
     './proxy/modelUtils': {},
+    './proxy/googlePassthrough': googlePassthrough,
     './proxy/modelCatalog': {},
     './proxy/subagentRouting': subagentRoutingModule,
     './proxy/subagentModels': subagentModels,

@@ -22,6 +22,8 @@ import * as modelCatalog from '../proxy/modelCatalog';
 import * as modelUtils from '../proxy/modelUtils';
 import * as modelIdentity from '../modelIdentity';
 import * as customRequest from '../proxy/customRequest';
+import * as googlePassthrough from '../proxy/googlePassthrough';
+import { setUpstreamFetcherForTesting } from '../proxy/electronTransport';
 import * as loopbackSecurity from '../proxy/loopbackSecurity';
 import * as subagentRoutingModule from '../proxy/subagentRouting';
 import * as subagentModels from '../proxy/subagentModels';
@@ -41,6 +43,8 @@ const proxies: { stopProxy(): Promise<void> }[] = [];
 const directories: string[] = [];
 
 afterEach(async () => {
+  setUpstreamFetcherForTesting(null);
+  googlePassthrough.clearExperimentsCache();
   for (const server of servers) server.closeAllConnections();
   for (const proxy of proxies.splice(0)) await proxy.stopProxy();
   await Promise.all(servers.splice(0).map((server) => new Promise<void>((resolve) => server.close(() => resolve()))));
@@ -73,6 +77,18 @@ async function proxyFixture(
   const directory = makeTempDir();
   const forwarded: { target: string; headers: http.OutgoingHttpHeaders }[] = [];
   const log = { info: vi.fn(), error: vi.fn(), warn: vi.fn() };
+  setUpstreamFetcherForTesting(async (rawUrl, init) => {
+    const parsed = new URL(rawUrl);
+    const hdrs: http.OutgoingHttpHeaders = { host: parsed.host };
+    if (init?.headers && typeof init.headers === 'object') {
+      for (const [k, v] of Object.entries(init.headers as Record<string, string>)) {
+        hdrs[k.toLowerCase()] = v;
+      }
+    }
+    forwarded.push({ target: parsed.href, headers: hdrs });
+    const target = new URL(parsed.pathname + parsed.search, upstream);
+    return globalThis.fetch(target.href, init);
+  });
   const dependencies: Record<string, unknown> = {
     http: {
       ...http,
@@ -96,6 +112,7 @@ async function proxyFixture(
     'electron-log': log,
     './proxy/shared': { startCleanupInterval: vi.fn(), stopCleanupInterval: vi.fn() },
     './proxy/modelUtils': modelUtils,
+    './proxy/googlePassthrough': googlePassthrough,
     './proxy/modelCatalog': modelCatalog,
     './modelIdentity': modelIdentity,
     './hermes/configLoader': {
