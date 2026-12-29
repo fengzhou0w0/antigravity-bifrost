@@ -8,6 +8,7 @@ import * as zlib from 'node:zlib';
 import ts from 'typescript';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import * as googlePassthrough from '../proxy/googlePassthrough';
+import { setUpstreamFetcherForTesting } from '../proxy/electronTransport';
 
 import * as modelIdentity from '../modelIdentity';
 import * as customRequest from '../proxy/customRequest';
@@ -451,6 +452,7 @@ const proxies: { stopProxy(): Promise<void> }[] = [];
 const directories: string[] = [];
 
 afterEach(async () => {
+  setUpstreamFetcherForTesting(null);
   for (const server of servers) server.closeAllConnections();
   for (const proxy of proxies.splice(0)) await proxy.stopProxy();
   await Promise.all(servers.splice(0).map((server) => new Promise<void>((resolve) => server.close(() => resolve()))));
@@ -470,6 +472,10 @@ async function createProxyFixture(upstream: string) {
   directories.push(directory);
   fs.writeFileSync(path.join(directory, 'custom_models.json'), '{"models":[]}');
   const log = { info: vi.fn(), error: vi.fn(), warn: vi.fn() };
+  setUpstreamFetcherForTesting(async (rawUrl, init) => {
+    const parsed = new URL(rawUrl);
+    return globalThis.fetch(new URL(parsed.pathname + parsed.search, upstream).href, init);
+  });
   const dependencies: Record<string, unknown> = {
     http: {
       ...http,

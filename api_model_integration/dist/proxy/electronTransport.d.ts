@@ -60,11 +60,25 @@ export declare function fetchUpstreamWithRetry(url: string, init?: RequestInit, 
  * MUST be stripped so downstream clients don't double-decompress or hang on length mismatch.
  */
 export declare function buildNodeResponseHeaders(headers: Headers): Record<string, string | string[]>;
+export interface PipeResponseOptions {
+    overrideStatus?: number;
+    /** Per-chunk idle timeout in milliseconds. Resets whenever a chunk arrives. */
+    idleTimeoutMs?: number;
+    /** Optional abort signal to cancel reading the upstream stream. */
+    signal?: AbortSignal;
+    /** Called if `idleTimeoutMs` fires while waiting for the next chunk. */
+    onTimeout?: () => void;
+}
 /**
  * Stream a Web `Response` body directly to a Node `http.ServerResponse` without
- * buffering the whole payload in memory, handling backpressure and client disconnects.
+ * buffering the whole payload in memory, handling backpressure, idle timeouts,
+ * and client disconnects.
  */
-export declare function pipeWebResponseToNode(webRes: Response, res: http.ServerResponse, options?: {
-    overrideStatus?: number;
-}): Promise<void>;
+export declare function pipeWebResponseToNode(webRes: Response, res: http.ServerResponse, options?: PipeResponseOptions): Promise<void>;
+/**
+ * Adapt a Web `Response` into a Node `http.IncomingMessage`-compatible readable stream
+ * so existing streaming transformers (`forwardNativeGeneration`) can consume
+ * `electron.net.fetch` responses without double-decompressing encoded bodies.
+ */
+export declare function webResponseToNodeIncomingMessage(webRes: Response, options?: Pick<PipeResponseOptions, 'idleTimeoutMs' | 'signal' | 'onTimeout'>): http.IncomingMessage;
 //# sourceMappingURL=electronTransport.d.ts.map

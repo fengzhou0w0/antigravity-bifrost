@@ -145,6 +145,7 @@ import {
   clearExperimentsCache,
   forwardCloudCodeCatalogWithTransport,
   forwardCloudCodeExperimentsWithTransport,
+  forwardOfficialGenerationWithTransport,
   isDirectPassthroughPath,
   passthroughOfficialRequest,
   stopPassthroughRequests,
@@ -420,27 +421,6 @@ export function loadCustomModels(): CustomModel[] {
 
 // ─── Google Proxy ─────────────────────────────────────────────────────────
 
-function forwardingHeaders(source: http.IncomingHttpHeaders): http.OutgoingHttpHeaders {
-  const headers = { ...source };
-  const nominated = String(headers.connection || '')
-    .split(',')
-    .map((name) => name.trim().toLowerCase());
-  for (const name of [
-    ...nominated,
-    'connection',
-    'keep-alive',
-    'transfer-encoding',
-    'te',
-    'trailer',
-    'upgrade',
-    'proxy-authenticate',
-    'proxy-authorization',
-  ]) {
-    delete headers[name];
-  }
-  return headers;
-}
-
 function hasSubagentTool(body: GeminiRequestBody): boolean {
   return (
     body.tools?.some((group) => {
@@ -507,19 +487,6 @@ function getCachedNativeCatalog(): Record<string, unknown> | undefined {
   return undefined;
 }
 
-function isRetryableTransportError(error: unknown): boolean {
-  if (!error || typeof error !== 'object') return false;
-  const err = error as { code?: unknown; message?: unknown };
-  const code = typeof err.code === 'string' ? err.code : '';
-  const message = typeof err.message === 'string' ? err.message : '';
-  return (
-    code === 'ECONNRESET' ||
-    code === 'EPIPE' ||
-    code === 'ECONNABORTED' ||
-    /socket hang up|read ECONNRESET|write EPIPE|socket disconnected before secure TLS/i.test(message)
-  );
-}
-
 /**
  * Catalog IDs to expose in the native Orchestrator/Executor role pickers:
  * always includes extra built-in Antigravity models, plus any enabled custom
@@ -537,13 +504,89 @@ function optedInOrchestratorRoleIds(): OrchestratorRoleIds {
   return ensureNonEmptyCatalogRoleIntersection(baseRoles, lastCatalogEnabledRoleCandidates);
 }
 
+function proactivelyCleanAnthropicHistory(reqBody: Buffer): Buffer {
+  if (anthropicStripThinkingSessions.size === 0) return reqBody;
+  try {
+    const parsed = JSON.parse(reqBody.toString('utf8')) as Record<string, unknown>;
+    const modelName = extractCloudCodeModelName(parsed);
+    if (!modelName || isCloudCodeClaudeModel(modelName)) {
+      const sessionKey = deriveCloudCodeSessionKey(parsed);
+      if (sessionKey && hasAnthropicStripSession(sessionKey)) {
+        const cleaned = rewriteAnthropicThinkingSignatures(parsed, {
+          scope: 'completed_only',
+          disableThinkingIfTailMissing: true,
+        });
+        if (cleaned.changed) {
+          log.warn(
+            `[Proxy] Proactively cleaned Cloud Code Claude thinking history (strippedCount=${cleaned.strippedCount}, disabledThinking=${cleaned.disabledThinking}, proactive=true)`,
+          );
+          return Buffer.from(JSON.stringify(cleaned.payload), 'utf8');
+        }
+      }
+    }
+  } catch {
+    /* ignore malformed non-JSON body */
+  }
+  return reqBody;
+}
+
+function tryRewriteAnthropicSignatureError(reqBody: Buffer): Buffer | null {
+  try {
+    const parsed = JSON.parse(reqBody.toString('utf8')) as Record<string, unknown>;
+    const cleaned = rewriteAnthropicThinkingSignatures(parsed, {
+      scope: 'all',
+      disableThinkingIfTailMissing: true,
+    });
+    if (cleaned.changed) {
+      const sessionKey = deriveCloudCodeSessionKey(parsed);
+      if (sessionKey) markAnthropicStripSession(sessionKey);
+      log.warn(
+        `[Proxy] Cloud Code rejected Anthropic thinking signature; retrying once (strippedCount=${cleaned.strippedCount}, disabledThinking=${cleaned.disabledThinking}, proactive=false)`,
+      );
+      return Buffer.from(JSON.stringify(cleaned.payload), 'utf8');
+    }
+  } catch {
+    /* fall through and return original 400 */
+  }
+  return null;
+}
+
 function proxyToGoogle(
   req: http.IncomingMessage,
   res: http.ServerResponse,
   reqBody: Buffer,
   nativeSubagent?: NativeSubagentRouting,
 ): void {
-  forwardToGoogle(req, res, reqBody, nativeSubagent);
+  const rawUrl = req.url || '/';
+  const isGeneration = rawUrl.includes('generateContent') || rawUrl.includes('streamGenerateContent');
+  if (isGeneration) {
+    void forwardOfficialGenerationWithTransport(
+      req,
+      res,
+      reqBody,
+      {
+        redactUrlForLog,
+        resolveGoogleProxyTimeoutMs,
+        largeRequestWarnBytes: LARGE_GOOGLE_REQUEST_WARN_BYTES,
+        ensureCloudCodeFunctionCallSignatures,
+        proactivelyCleanAnthropicHistory,
+        classifyCloudCodeSignatureError,
+        rewriteCloudCodeThoughtSignatures,
+        tryRewriteAnthropicSignatureError,
+        forwardNativeGeneration,
+        isShuttingDown: () => Boolean(stoppingProxy),
+      },
+      { nativeSubagent },
+    );
+    return;
+  }
+  void passthroughOfficialRequest(req, res, reqBody, {
+    targetBaseUrl:
+      rawUrl.includes('v1internal') || rawUrl.includes('daily-cloudcode')
+        ? 'https://daily-cloudcode-pa.googleapis.com'
+        : 'https://generativelanguage.googleapis.com',
+    isShuttingDown: () => Boolean(stoppingProxy),
+  });
 }
 
 const CLOUD_CODE_SIGNATURE_SENTINEL = 'skip_thought_signature_validator';
@@ -1039,7 +1082,6 @@ function rewriteCloudCodeThoughtSignatures(reqBody: Buffer): Buffer | undefined 
   }
 }
 
-const MAX_BUFFERED_RESPONSE_BYTES = 16 * 1024 * 1024;
 export const GOOGLE_METADATA_TIMEOUT_MS = 120_000;
 export const DEFAULT_GOOGLE_GENERATION_IDLE_TIMEOUT_MS = 300_000;
 export const LARGE_GOOGLE_REQUEST_WARN_BYTES = 20 * 1024 * 1024;
@@ -1057,323 +1099,6 @@ export function resolveGoogleProxyTimeoutMs(
     }
   }
   return DEFAULT_GOOGLE_GENERATION_IDLE_TIMEOUT_MS;
-}
-
-function decompressBoundedBody(body: Buffer, contentEncoding: string): string {
-  // Keep zlib lazy so minimal VM test harnesses without `zlib` can still load proxy.ts.
-  // eslint-disable-next-line @typescript-eslint/no-require-imports, @typescript-eslint/no-var-requires
-  const zlib = require('zlib') as typeof import('zlib');
-  const options = { maxOutputLength: MAX_BUFFERED_RESPONSE_BYTES };
-  const decompressed =
-    contentEncoding === 'gzip'
-      ? zlib.gunzipSync(body, options)
-      : contentEncoding === 'br'
-        ? zlib.brotliDecompressSync(body, options)
-        : zlib.inflateSync(body, options);
-  return decompressed.toString('utf8');
-}
-
-function forwardToGoogle(
-  req: http.IncomingMessage,
-  res: http.ServerResponse,
-  reqBody: Buffer,
-  nativeSubagent?: NativeSubagentRouting,
-  cloudCodeOrigin?: string,
-  retriedSignatureSentinel = false,
-  retriedTransport = false,
-): void {
-  const isCloudCodeUrl = req.url!.includes('v1internal') || req.url!.includes('daily-cloudcode');
-  const isGeneration = req.url!.includes('generateContent') || req.url!.includes('streamGenerateContent');
-
-  if (isCloudCodeUrl && isGeneration && !retriedSignatureSentinel && !retriedTransport) {
-    reqBody = ensureCloudCodeFunctionCallSignatures(reqBody);
-    if (anthropicStripThinkingSessions.size > 0) {
-      try {
-        const parsed = JSON.parse(reqBody.toString('utf8')) as Record<string, unknown>;
-        const modelName = extractCloudCodeModelName(parsed);
-        if (!modelName || isCloudCodeClaudeModel(modelName)) {
-          const sessionKey = deriveCloudCodeSessionKey(parsed);
-          if (sessionKey && hasAnthropicStripSession(sessionKey)) {
-            const cleaned = rewriteAnthropicThinkingSignatures(parsed, {
-              scope: 'completed_only',
-              disableThinkingIfTailMissing: true,
-            });
-            if (cleaned.changed) {
-              reqBody = Buffer.from(JSON.stringify(cleaned.payload), 'utf8');
-              log.warn(
-                `[Proxy] Proactively cleaned Cloud Code Claude thinking history (strippedCount=${cleaned.strippedCount}, disabledThinking=${cleaned.disabledThinking}, proactive=true)`,
-              );
-            }
-          }
-        }
-      } catch {
-        /* ignore malformed non-JSON body */
-      }
-    }
-  }
-
-  const targetUrl = isCloudCodeUrl
-    ? cloudCodeOrigin || 'https://daily-cloudcode-pa.googleapis.com'
-    : 'https://generativelanguage.googleapis.com';
-  const parsedUrl = new URL(req.url!, targetUrl);
-
-  const headers = forwardingHeaders(req.headers);
-  headers['host'] = parsedUrl.host;
-  // Incoming request bodies have already been buffered and decoded by Node.
-  // Never replay their chunked wire framing together with a content length.
-  const reqBodyBytes = reqBody.length;
-  headers['content-length'] = String(reqBodyBytes);
-  if (
-    isGeneration &&
-    !retriedSignatureSentinel &&
-    !retriedTransport &&
-    reqBodyBytes >= LARGE_GOOGLE_REQUEST_WARN_BYTES
-  ) {
-    const bodyMb = (reqBodyBytes / (1024 * 1024)).toFixed(1);
-    log.warn(
-      `[Proxy] Large Google generation request body (${bodyMb} MB) for ${redactUrlForLog(req.url)}; inline media in conversation history can delay first-byte response or trigger upstream resets`,
-    );
-  }
-
-  const shouldBufferAndModify = isCloudCodeUrl && !isGeneration;
-
-  if (shouldBufferAndModify) {
-    delete headers['accept-encoding'];
-  }
-  if (nativeSubagent) headers['accept-encoding'] = 'identity';
-
-  const options: https.RequestOptions = {
-    method: req.method,
-    headers: headers as Record<string, string>,
-    // Generation streams often wait tens of seconds during thinking; use a fresh
-    // socket so pooled idle connections dropped by TUN/NAT nodes never stall turns.
-    ...((isGeneration || retriedTransport) && process.env.NODE_USE_ENV_PROXY !== '1' ? { agent: false } : {}),
-  };
-
-  let nativeResponse: http.IncomingMessage | undefined;
-  let responseReceived = false;
-  const failForwarding = (status: number, message: string) => {
-    if (stoppingProxy || res.destroyed || res.writableEnded || res.socket?.destroyed) return;
-    if (res.headersSent) {
-      res.destroy();
-      return;
-    }
-    res.writeHead(status, { 'Content-Type': 'application/json' });
-    res.end(JSON.stringify({ error: { message } }));
-  };
-  const proxyReq = https.request(parsedUrl, options, (proxyRes) => {
-    responseReceived = true;
-    if (isCloudCodeUrl && isGeneration && !retriedSignatureSentinel && proxyRes.statusCode === 400) {
-      const chunks: Buffer[] = [];
-      let bytes = 0;
-      let interrupted = false;
-      const failErrorBody = () => {
-        if (interrupted) return;
-        interrupted = true;
-        failForwarding(502, 'Google quota response was interrupted.');
-        proxyRes.destroy();
-      };
-      proxyRes.once('error', failErrorBody);
-      proxyRes.once('aborted', failErrorBody);
-      proxyRes.on('data', (chunk: Buffer) => {
-        bytes += chunk.length;
-        if (bytes > 64 * 1024) failErrorBody();
-        else chunks.push(chunk);
-      });
-      proxyRes.once('end', () => {
-        if (interrupted) return;
-        const original = Buffer.concat(chunks);
-        let errorText = original.toString('utf8');
-        const encoding = String(proxyRes.headers['content-encoding'] || '').toLowerCase();
-        if (encoding === 'gzip' || encoding === 'br' || encoding === 'deflate') {
-          try {
-            errorText = decompressBoundedBody(original, encoding);
-          } catch {
-            /* keep raw utf8 fallback */
-          }
-        }
-        const signatureErrorKind = classifyCloudCodeSignatureError(proxyRes.statusCode || 400, errorText);
-        if (signatureErrorKind === 'gemini') {
-          const rewritten = rewriteCloudCodeThoughtSignatures(reqBody);
-          if (rewritten) {
-            log.warn(
-              '[Proxy] Cloud Code rejected replayed thought signatures; retrying once with skip_thought_signature_validator',
-            );
-            forwardToGoogle(req, res, rewritten, nativeSubagent, cloudCodeOrigin, true);
-            return;
-          }
-        } else if (signatureErrorKind === 'anthropic') {
-          try {
-            const parsed = JSON.parse(reqBody.toString('utf8')) as Record<string, unknown>;
-            const cleaned = rewriteAnthropicThinkingSignatures(parsed, {
-              scope: 'all',
-              disableThinkingIfTailMissing: true,
-            });
-            if (cleaned.changed) {
-              const sessionKey = deriveCloudCodeSessionKey(parsed);
-              if (sessionKey) markAnthropicStripSession(sessionKey);
-              log.warn(
-                `[Proxy] Cloud Code rejected Anthropic thinking signature; retrying once (strippedCount=${cleaned.strippedCount}, disabledThinking=${cleaned.disabledThinking}, proactive=false)`,
-              );
-              forwardToGoogle(
-                req,
-                res,
-                Buffer.from(JSON.stringify(cleaned.payload), 'utf8'),
-                nativeSubagent,
-                cloudCodeOrigin,
-                true,
-              );
-              return;
-            }
-          } catch {
-            /* fall through and return original 400 */
-          }
-        }
-        if (stoppingProxy || res.destroyed || res.writableEnded) return;
-        const responseHeaders = forwardingHeaders(proxyRes.headers);
-        delete responseHeaders['transfer-encoding'];
-        responseHeaders['content-length'] = String(original.length);
-        res.writeHead(proxyRes.statusCode || 400, responseHeaders);
-        res.end(original);
-      });
-      return;
-    }
-    if (nativeSubagent && isGeneration) {
-      nativeResponse = proxyRes;
-      const streamHint = req.url!.includes('streamGenerateContent') || req.url!.includes('alt=sse');
-      void forwardNativeGeneration(proxyRes, res, nativeSubagent, streamHint).catch((error: unknown) => {
-        log.error('[Proxy] Native generation forwarding failed:', error);
-        failForwarding(502, 'Native generation forwarding failed.');
-      });
-      return;
-    }
-
-    if (shouldBufferAndModify) {
-      const responseChunks: Buffer[] = [];
-      let responseBytes = 0;
-      let interruptedOrOverflowed = false;
-      const failBufferedResponse = (message: string) => {
-        if (interruptedOrOverflowed) return;
-        interruptedOrOverflowed = true;
-        responseChunks.length = 0;
-        proxyRes.destroy();
-        failForwarding(502, message);
-      };
-      proxyRes.once('error', (err) => {
-        log.error('[Proxy] Buffered upstream response error:', err);
-        failBufferedResponse('Upstream buffered response failed.');
-      });
-      proxyRes.once('aborted', () => failBufferedResponse('Upstream buffered response was interrupted.'));
-      proxyRes.on('data', (chunk: Buffer) => {
-        if (interruptedOrOverflowed) return;
-        responseBytes += chunk.length;
-        if (responseBytes > MAX_BUFFERED_RESPONSE_BYTES) {
-          log.warn(`[Proxy] Buffered response for ${req.url} exceeded ${MAX_BUFFERED_RESPONSE_BYTES} bytes`);
-          failBufferedResponse('Upstream response exceeded 16 MB limit.');
-          return;
-        }
-        responseChunks.push(chunk);
-      });
-      proxyRes.on('end', () => {
-        if (interruptedOrOverflowed || stoppingProxy || res.destroyed || res.writableEnded) return;
-        const fullResBody = Buffer.concat(responseChunks);
-        let text: string;
-        const encoding = String(proxyRes.headers['content-encoding'] || '').toLowerCase();
-        if (encoding === 'gzip' || encoding === 'br' || encoding === 'deflate') {
-          try {
-            text = decompressBoundedBody(fullResBody, encoding);
-          } catch (e) {
-            log.error(`[Proxy] ${encoding} decompress failed:`, e);
-            failForwarding(502, 'Failed to decompress upstream response.');
-            return;
-          }
-        } else {
-          text = fullResBody.toString('utf-8');
-        }
-
-        log.info(
-          `[Proxy] Response for ${redactUrlForLog(req.url)} (status: ${proxyRes.statusCode}, encoding: ${encoding}, length: ${text.length})`,
-        );
-        // P0-3: Response body content is NOT logged to disk. Only metadata.
-
-        const proxyHost = req.headers.host || 'localhost';
-        text = text.replace(/https:(\/\/)daily-cloudcode-pa\.googleapis\.com/g, `http:$1${proxyHost}`);
-        text = text.replace(/https:(\/\/)cloudcode-pa\.googleapis\.com/g, `http:$1${proxyHost}`);
-        text = text.replace(/https:(\/\/)generativelanguage\.googleapis\.com/g, `http:$1${proxyHost}`);
-
-        const modifiedHeaders = forwardingHeaders(proxyRes.headers);
-        delete modifiedHeaders['content-encoding'];
-        delete modifiedHeaders['transfer-encoding'];
-
-        const modifiedBuffer = Buffer.from(text, 'utf-8');
-        modifiedHeaders['content-length'] = String(modifiedBuffer.length);
-
-        res.writeHead(proxyRes.statusCode || 200, modifiedHeaders as Record<string, string>);
-        res.end(modifiedBuffer);
-      });
-    } else {
-      res.writeHead(proxyRes.statusCode || 200, forwardingHeaders(proxyRes.headers));
-      proxyRes.pipe(res);
-    }
-  });
-
-  proxyReq.on?.('socket', (socket) => {
-    socket?.setKeepAlive?.(true, 15_000);
-  });
-
-  proxyReq.on('error', (err) => {
-    if (
-      !retriedTransport &&
-      !responseReceived &&
-      !nativeResponse &&
-      !stoppingProxy &&
-      !res.destroyed &&
-      !res.writableEnded &&
-      !res.headersSent &&
-      isRetryableTransportError(err)
-    ) {
-      log.warn(`[Proxy] Retrying Google forwarding to ${parsedUrl.host} on a fresh connection after ${err.message}`);
-      forwardToGoogle(req, res, reqBody, nativeSubagent, cloudCodeOrigin, retriedSignatureSentinel, true);
-      return;
-    }
-    log.error('[Proxy] Google Forwarding Error:', err);
-    if (nativeResponse) {
-      nativeResponse.destroy(err);
-      return;
-    }
-    failForwarding(502, 'Proxy forwarding failed: ' + err.message);
-  });
-  const proxyTimeoutMs = resolveGoogleProxyTimeoutMs(isGeneration);
-  // Generation streams with large context, inline media, or XHigh thinking can take over
-  // two minutes before the first byte arrives; keep metadata calls at 120s while giving
-  // generation streams a 300s idle window (active SSE chunks reset this socket timeout so
-  // healthy long-thinking turns never time out mid-flight).
-  proxyReq.setTimeout(proxyTimeoutMs, () => {
-    const phase = responseReceived ? 'mid-stream' : 'before-headers';
-    const bodyMb = (reqBodyBytes / (1024 * 1024)).toFixed(2);
-    const timeoutLabel = proxyTimeoutMs % 1000 === 0 ? `${proxyTimeoutMs / 1000}s` : `${proxyTimeoutMs}ms`;
-    log.error(
-      `[Proxy] Google proxy request timed out after ${timeoutLabel} (phase=${phase}, bodyMB=${bodyMb}, url=${redactUrlForLog(req.url)})`,
-    );
-    if (nativeResponse) nativeResponse.destroy(new Error('Google API request timed out'));
-    else failForwarding(504, 'Google API request timed out');
-    proxyReq.destroy();
-  });
-  const abortUpstream = () => {
-    if (!res.writableFinished) proxyReq.destroy();
-  };
-  req.once?.('aborted', abortUpstream);
-  res.once('close', abortUpstream);
-  proxyReq.once('close', () => {
-    req.off?.('aborted', abortUpstream);
-    res.off?.('close', abortUpstream);
-  });
-  trackUpstream(proxyReq);
-
-  if (reqBody) {
-    proxyReq.write(reqBody);
-  }
-  proxyReq.end();
 }
 
 // ─── File Data Resolver ────────────────────────────────────────────────────

@@ -13,6 +13,7 @@ import { listenProxy } from '../proxy/listen';
 import * as modelCatalog from '../proxy/modelCatalog';
 import * as modelIdentity from '../modelIdentity';
 import * as googlePassthrough from '../proxy/googlePassthrough';
+import { setUpstreamFetcherForTesting } from '../proxy/electronTransport';
 import * as modelUtils from '../proxy/modelUtils';
 import * as customRequest from '../proxy/customRequest';
 import * as shared from '../proxy/shared';
@@ -36,6 +37,7 @@ const compiled = ts.transpileModule(fs.readFileSync(path.resolve('src/proxy.ts')
 }).outputText;
 
 afterEach(async () => {
+  setUpstreamFetcherForTesting(null);
   customRequest.stopCustomRequests();
   for (const server of servers) server.closeAllConnections();
   for (const proxy of proxies.splice(0)) await proxy.stopProxy();
@@ -67,6 +69,10 @@ async function fixture(models: CustomModel[], fallback: string) {
   const directory = fs.mkdtempSync(path.join(tmpdir(), 'agy-subagent-'));
   directories.push(directory);
   fs.writeFileSync(path.join(directory, 'custom_models.json'), JSON.stringify({ models }));
+  setUpstreamFetcherForTesting(async (rawUrl, init) => {
+    const parsed = new URL(rawUrl);
+    return globalThis.fetch(new URL(parsed.pathname + parsed.search, fallback).href, init);
+  });
   const dependencies: Record<string, unknown> = {
     http: {
       ...http,
@@ -1082,8 +1088,7 @@ describe('built-in parent to custom subagent through native Google HTTP forwardi
     const response = await nativeRequest(proxy, 'cloud-code', true, 'quota-parent');
     expect(response.status).toBe(429);
     expect(response.headers.get('content-type')).toContain('text/plain');
-    expect(response.headers.get('content-encoding')).toBe('gzip');
-    expect(response.headers.get('content-length')).toBe(String(compressed(builtin.wire, 'gzip').length));
+    expect(response.headers.get('content-encoding')).toBeNull();
     expect(await response.text()).toBe('Native quota exceeded: İstanbul 🚀');
     expect(upstream.requests).toHaveLength(0);
   });

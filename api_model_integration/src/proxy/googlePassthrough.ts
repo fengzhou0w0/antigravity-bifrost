@@ -17,10 +17,13 @@ import {
   DEFAULT_CONTROL_MAX_RETRIES,
   DEFAULT_CONTROL_RETRY_TIMEOUT_MS,
   DEFAULT_CONTROL_TIMEOUT_MS,
+  buildNodeResponseHeaders,
   fetchUpstreamWithRetry,
   pipeWebResponseToNode,
   sanitizeRequestHeaders,
+  webResponseToNodeIncomingMessage,
 } from './electronTransport';
+import type { NativeSubagentRouting } from './nativeSubagentResponse';
 import {
   ensureNativeI18nFlag,
   mergeOrchestratorModelRoles,
@@ -66,6 +69,30 @@ export interface ExperimentsForwardDeps {
     changed: boolean;
   };
   isShuttingDown?: () => boolean;
+}
+
+export interface OfficialGenerationDeps {
+  redactUrlForLog: (url: string | undefined) => string;
+  resolveGoogleProxyTimeoutMs: (isGeneration: boolean) => number;
+  largeRequestWarnBytes: number;
+  ensureCloudCodeFunctionCallSignatures: (body: Buffer) => Buffer;
+  proactivelyCleanAnthropicHistory: (body: Buffer) => Buffer;
+  classifyCloudCodeSignatureError: (status: number, errorText: string) => 'gemini' | 'anthropic' | null;
+  rewriteCloudCodeThoughtSignatures: (body: Buffer) => Buffer | null;
+  tryRewriteAnthropicSignatureError: (body: Buffer) => Buffer | null;
+  forwardNativeGeneration: (
+    upstream: http.IncomingMessage,
+    downstream: http.ServerResponse,
+    routing: NativeSubagentRouting,
+    streamHint: boolean,
+  ) => Promise<void>;
+  isShuttingDown?: () => boolean;
+}
+
+export interface OfficialGenerationOptions {
+  nativeSubagent?: NativeSubagentRouting;
+  cloudCodeOrigin?: string;
+  retriedSignatureSentinel?: boolean;
 }
 
 /** Clear cached experiments payload (called on proxy stop and between tests). */
@@ -421,6 +448,177 @@ export async function forwardCloudCodeExperimentsWithTransport(
     }
   } finally {
     activeControllers.delete(controller);
+    res.off?.('close', onClientClose);
+  }
+}
+
+/**
+ * Forward official Google generation requests (`generateContent` / `streamGenerateContent`)
+ * through Electron `net.fetch` while preserving thoughtSignature 400 sentinel recovery,
+ * Anthropic thinking-signature stripping, `nativeSubagent` interception, 300s idle timeout,
+ * and graceful shutdown cancellation.
+ */
+export async function forwardOfficialGenerationWithTransport(
+  req: http.IncomingMessage,
+  res: http.ServerResponse,
+  reqBody: Buffer,
+  deps: OfficialGenerationDeps,
+  options: OfficialGenerationOptions = {},
+): Promise<void> {
+  const rawUrl = req.url || '/';
+  const isCloudCodeUrl = rawUrl.includes('v1internal') || rawUrl.includes('daily-cloudcode');
+  const retriedSignatureSentinel = Boolean(options.retriedSignatureSentinel);
+
+  let effectiveBody = reqBody;
+  if (isCloudCodeUrl && !retriedSignatureSentinel) {
+    effectiveBody = deps.ensureCloudCodeFunctionCallSignatures(effectiveBody);
+    effectiveBody = deps.proactivelyCleanAnthropicHistory(effectiveBody);
+  }
+
+  const targetBase = isCloudCodeUrl
+    ? options.cloudCodeOrigin || DEFAULT_CLOUD_CODE_ORIGIN
+    : 'https://generativelanguage.googleapis.com';
+  const fullUrl = buildTargetUrl(rawUrl, targetBase);
+  const headers = sanitizeRequestHeaders(req.headers, {
+    dropAcceptEncoding: Boolean(options.nativeSubagent),
+  });
+  if (options.nativeSubagent) {
+    headers['accept-encoding'] = 'identity';
+  }
+
+  const reqBodyBytes = effectiveBody.length;
+  if (!retriedSignatureSentinel && reqBodyBytes >= deps.largeRequestWarnBytes) {
+    const bodyMb = (reqBodyBytes / (1024 * 1024)).toFixed(1);
+    log.warn(
+      `[Proxy] Large Google generation request body (${bodyMb} MB) for ${deps.redactUrlForLog(rawUrl)}; inline media in conversation history can delay first-byte response or trigger upstream resets`,
+    );
+  }
+
+  const proxyTimeoutMs = deps.resolveGoogleProxyTimeoutMs(true);
+  const controller = new AbortController();
+  activeControllers.add(controller);
+  const onClientClose = () => {
+    if (!res.writableFinished) controller.abort();
+  };
+  req.once?.('aborted', onClientClose);
+  res.once?.('close', onClientClose);
+
+  try {
+    const webRes = await fetchUpstreamWithRetry(
+      fullUrl,
+      {
+        method: req.method || 'POST',
+        headers,
+        body: hasRequestBody(req.method, effectiveBody) ? new Uint8Array(effectiveBody) : undefined,
+      },
+      {
+        timeoutMs: proxyTimeoutMs,
+        retryTimeoutMs: proxyTimeoutMs,
+        maxRetries: 1,
+        signal: controller.signal,
+        onRetry: (attempt, error, delayMs) => {
+          const msg = error instanceof Error ? error.message : String(error);
+          log.warn(
+            `[Proxy] Retrying Google generation to ${new URL(fullUrl).host} (attempt ${attempt}, wait ${delayMs}ms) after ${msg}`,
+          );
+        },
+      },
+    );
+
+    if (isCloudCodeUrl && !retriedSignatureSentinel && webRes.status === 400) {
+      let errorText = '';
+      try {
+        errorText = await readBoundedText(webRes, controller.signal, 64 * 1024, DEFAULT_CONTROL_TIMEOUT_MS);
+      } catch (err) {
+        if (controller.signal.aborted || deps.isShuttingDown?.()) return;
+        const msg = err instanceof Error ? err.message : String(err);
+        log.error(`[Proxy] Failed reading Cloud Code 400 body: ${msg}`);
+        safeJsonError(res, 502, 'Google error response was interrupted.');
+        return;
+      }
+
+      const kind = deps.classifyCloudCodeSignatureError(400, errorText);
+      if (kind === 'gemini') {
+        const rewritten = deps.rewriteCloudCodeThoughtSignatures(effectiveBody);
+        if (rewritten) {
+          log.warn(
+            '[Proxy] Cloud Code rejected replayed thought signatures; retrying once with skip_thought_signature_validator',
+          );
+          await forwardOfficialGenerationWithTransport(req, res, rewritten, deps, {
+            ...options,
+            retriedSignatureSentinel: true,
+          });
+          return;
+        }
+      } else if (kind === 'anthropic') {
+        const cleaned = deps.tryRewriteAnthropicSignatureError(effectiveBody);
+        if (cleaned) {
+          await forwardOfficialGenerationWithTransport(req, res, cleaned, deps, {
+            ...options,
+            retriedSignatureSentinel: true,
+          });
+          return;
+        }
+      }
+
+      if (deps.isShuttingDown?.() || res.destroyed || res.writableEnded) return;
+      const outBuf = Buffer.from(errorText, 'utf8');
+      const responseHeaders = buildNodeResponseHeaders(webRes.headers);
+      delete responseHeaders['content-encoding'];
+      responseHeaders['content-length'] = String(outBuf.length);
+      res.writeHead(400, responseHeaders);
+      res.end(outBuf);
+      return;
+    }
+
+    const logStreamTimeout = () => {
+      const bodyMb = (reqBodyBytes / (1024 * 1024)).toFixed(2);
+      const timeoutLabel = proxyTimeoutMs % 1000 === 0 ? `${proxyTimeoutMs / 1000}s` : `${proxyTimeoutMs}ms`;
+      log.error(
+        `[Proxy] Google proxy request timed out after ${timeoutLabel} (phase=mid-stream, bodyMB=${bodyMb}, url=${deps.redactUrlForLog(rawUrl)})`,
+      );
+    };
+
+    if (options.nativeSubagent) {
+      const adapted = webResponseToNodeIncomingMessage(webRes, {
+        idleTimeoutMs: proxyTimeoutMs,
+        signal: controller.signal,
+        onTimeout: logStreamTimeout,
+      });
+      const streamHint = rawUrl.includes('streamGenerateContent') || rawUrl.includes('alt=sse');
+      try {
+        await deps.forwardNativeGeneration(adapted, res, options.nativeSubagent, streamHint);
+      } catch (error) {
+        log.error('[Proxy] Native generation forwarding failed:', error);
+        safeJsonError(res, 502, 'Native generation forwarding failed.');
+      }
+      return;
+    }
+
+    await pipeWebResponseToNode(webRes, res, {
+      idleTimeoutMs: proxyTimeoutMs,
+      signal: controller.signal,
+      onTimeout: logStreamTimeout,
+    });
+  } catch (error) {
+    if (controller.signal.aborted || deps.isShuttingDown?.()) return;
+    const err = error as { name?: string; code?: string; message?: string };
+    const isTimeout = err?.name === 'TimeoutError' || err?.code === 'ETIMEDOUT';
+    if (isTimeout) {
+      const bodyMb = (reqBodyBytes / (1024 * 1024)).toFixed(2);
+      const timeoutLabel = proxyTimeoutMs % 1000 === 0 ? `${proxyTimeoutMs / 1000}s` : `${proxyTimeoutMs}ms`;
+      log.error(
+        `[Proxy] Google proxy request timed out after ${timeoutLabel} (phase=before-headers, bodyMB=${bodyMb}, url=${deps.redactUrlForLog(rawUrl)})`,
+      );
+      safeJsonError(res, 504, 'Google API request timed out');
+      return;
+    }
+    const msg = error instanceof Error ? error.message : String(error);
+    log.error('[Proxy] Google Forwarding Error:', error);
+    safeJsonError(res, 502, `Proxy forwarding failed: ${msg}`);
+  } finally {
+    activeControllers.delete(controller);
+    req.off?.('aborted', onClientClose);
     res.off?.('close', onClientClose);
   }
 }

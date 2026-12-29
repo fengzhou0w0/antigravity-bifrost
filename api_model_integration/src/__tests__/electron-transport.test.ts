@@ -4,12 +4,14 @@ import {
   buildNodeResponseHeaders,
   fetchUpstreamWithRetry,
   isRetryableFetchError,
+  pipeWebResponseToNode,
   sanitizeRequestHeaders,
   setUpstreamFetcherForTesting,
 } from '../proxy/electronTransport';
 import {
   clearExperimentsCache,
   forwardCloudCodeExperimentsWithTransport,
+  forwardOfficialGenerationWithTransport,
   isDirectPassthroughPath,
   passthroughOfficialRequest,
 } from '../proxy/googlePassthrough';
@@ -255,5 +257,114 @@ describe('googlePassthrough', () => {
     const rolesFlag = parsedThird.flags.find((f: { name: string }) => f.name === 'orchestrator-model-roles');
     expect(JSON.parse(rolesFlag.stringValue).orchestrators).toContain('custom-a');
     expect(JSON.parse(rolesFlag.stringValue).executors).toContain('custom-b');
+  });
+
+  it('retries official generation stream once on pre-headers ERR_CONNECTION_CLOSED and streams SSE', async () => {
+    let calls = 0;
+    setUpstreamFetcherForTesting(async () => {
+      calls++;
+      if (calls === 1) {
+        throw new Error('net::ERR_CONNECTION_CLOSED');
+      }
+      return new Response('data: {"ok":true}\n\n', {
+        status: 200,
+        headers: { 'content-type': 'text/event-stream' },
+      });
+    });
+
+    const url = await startLocalServer((req, res) => {
+      const chunks: Buffer[] = [];
+      req.on('data', (c: Buffer) => chunks.push(c));
+      req.on('end', () => {
+        void forwardOfficialGenerationWithTransport(req, res, Buffer.concat(chunks), {
+          redactUrlForLog: (u) => u || '',
+          resolveGoogleProxyTimeoutMs: () => 5_000,
+          largeRequestWarnBytes: 1024 * 1024,
+          ensureCloudCodeFunctionCallSignatures: (b) => b,
+          proactivelyCleanAnthropicHistory: (b) => b,
+          classifyCloudCodeSignatureError: () => null,
+          rewriteCloudCodeThoughtSignatures: () => null,
+          tryRewriteAnthropicSignatureError: () => null,
+          forwardNativeGeneration: async () => undefined,
+        });
+      });
+    });
+
+    const result = await httpRequest(`${url}/v1internal:streamGenerateContent?alt=sse`, {
+      body: '{"model":"gemini-4-neon"}',
+    });
+    expect(result.status).toBe(200);
+    expect(result.body).toBe('data: {"ok":true}\n\n');
+    expect(calls).toBe(2);
+  });
+
+  it('recovers from Cloud Code HTTP 400 thought signature error via sentinel retry', async () => {
+    const seenBodies: string[] = [];
+    setUpstreamFetcherForTesting(async (_url, init) => {
+      const bodyStr = init?.body ? Buffer.from(init.body as Uint8Array).toString('utf8') : '';
+      seenBodies.push(bodyStr);
+      if (seenBodies.length === 1) {
+        return new Response('{"error":{"message":"Corrupted thought signature"}}', {
+          status: 400,
+          headers: { 'content-type': 'application/json' },
+        });
+      }
+      return new Response('data: {"recovered":true}\n\n', {
+        status: 200,
+        headers: { 'content-type': 'text/event-stream' },
+      });
+    });
+
+    const url = await startLocalServer((req, res) => {
+      const chunks: Buffer[] = [];
+      req.on('data', (c: Buffer) => chunks.push(c));
+      req.on('end', () => {
+        void forwardOfficialGenerationWithTransport(req, res, Buffer.concat(chunks), {
+          redactUrlForLog: (u) => u || '',
+          resolveGoogleProxyTimeoutMs: () => 5_000,
+          largeRequestWarnBytes: 1024 * 1024,
+          ensureCloudCodeFunctionCallSignatures: (b) => b,
+          proactivelyCleanAnthropicHistory: (b) => b,
+          classifyCloudCodeSignatureError: (s, t) => (s === 400 && t.includes('thought signature') ? 'gemini' : null),
+          rewriteCloudCodeThoughtSignatures: () => Buffer.from('{"model":"gemini-4-neon","sentinel":true}'),
+          tryRewriteAnthropicSignatureError: () => null,
+          forwardNativeGeneration: async () => undefined,
+        });
+      });
+    });
+
+    const result = await httpRequest(`${url}/v1internal:streamGenerateContent?alt=sse`, {
+      body: '{"model":"gemini-4-neon"}',
+    });
+    expect(result.status).toBe(200);
+    expect(result.body).toContain('recovered');
+    expect(seenBodies).toEqual(['{"model":"gemini-4-neon"}', '{"model":"gemini-4-neon","sentinel":true}']);
+  });
+
+  it('cancels stalled streaming response when idleTimeoutMs fires', async () => {
+    let timedOut = false;
+    let cancelled = false;
+    const stalledStream = new ReadableStream<Uint8Array>({
+      cancel() {
+        cancelled = true;
+      },
+    });
+    const webRes = new Response(stalledStream, {
+      status: 200,
+      headers: { 'content-type': 'text/event-stream' },
+    });
+
+    const url = await startLocalServer((_req, res) => {
+      void pipeWebResponseToNode(webRes, res, {
+        idleTimeoutMs: 60,
+        onTimeout: () => {
+          timedOut = true;
+        },
+      });
+    });
+
+    await expect(httpRequest(`${url}/stream`, { method: 'GET' })).rejects.toThrow();
+    expect(timedOut).toBe(true);
+    expect(cancelled).toBe(true);
   });
 });

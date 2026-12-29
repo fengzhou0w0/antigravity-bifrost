@@ -7,6 +7,8 @@ import { runInNewContext } from 'node:vm';
 import * as zlib from 'node:zlib';
 import ts from 'typescript';
 import * as googlePassthrough from '../proxy/googlePassthrough';
+import { setUpstreamFetcherForTesting } from '../proxy/electronTransport';
+import log from 'electron-log';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import * as modelIdentity from '../modelIdentity';
 import * as customRequest from '../proxy/customRequest';
@@ -64,6 +66,7 @@ const proxies: { stopProxy(): Promise<void> }[] = [];
 const directories: string[] = [];
 
 afterEach(async () => {
+  setUpstreamFetcherForTesting(null);
   for (const server of servers) server.closeAllConnections();
   for (const proxy of proxies.splice(0)) await proxy.stopProxy();
   await Promise.all(servers.splice(0).map((server) => new Promise<void>((resolve) => server.close(() => resolve()))));
@@ -83,6 +86,10 @@ async function createProxyFixture(upstream: string, envOverrides: Record<string,
   directories.push(directory);
   fs.writeFileSync(path.join(directory, 'custom_models.json'), '{"models":[]}');
   const log = { info: vi.fn(), error: vi.fn(), warn: vi.fn() };
+  setUpstreamFetcherForTesting(async (rawUrl, init) => {
+    const parsed = new URL(rawUrl);
+    return globalThis.fetch(new URL(parsed.pathname + parsed.search, upstream).href, init);
+  });
   const dependencies: Record<string, unknown> = {
     http: {
       ...http,
@@ -210,7 +217,7 @@ describe('forwardToGoogle idle timeout and diagnostics', () => {
 
     expect(response.status).toBe(504);
     expect(response.body).toContain('Google API request timed out');
-    const errorCalls = proxy.log.error.mock.calls.map((args) => args.map(String).join(' '));
+    const errorCalls = (log.error as ReturnType<typeof vi.fn>).mock.calls.map((args) => args.map(String).join(' '));
     expect(
       errorCalls.some(
         (line) =>
@@ -272,7 +279,7 @@ describe('forwardToGoogle idle timeout and diagnostics', () => {
     expect(response.status).toBe(200);
     expect(response.body).toContain('first-chunk');
     expect(response.aborted).toBe(true);
-    const errorCalls = proxy.log.error.mock.calls.map((args) => args.map(String).join(' '));
+    const errorCalls = (log.error as ReturnType<typeof vi.fn>).mock.calls.map((args) => args.map(String).join(' '));
     expect(errorCalls.some((line) => line.includes('phase=mid-stream') && line.includes('bodyMB='))).toBe(true);
   });
 });

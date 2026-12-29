@@ -4,6 +4,7 @@
  * in non-Electron environments (e.g. Vitest).
  */
 import type * as http from 'node:http';
+import { PassThrough } from 'node:stream';
 
 export type UpstreamFetcher = (url: string, init?: RequestInit) => Promise<Response>;
 
@@ -300,14 +301,25 @@ export function buildNodeResponseHeaders(headers: Headers): Record<string, strin
   return out;
 }
 
+export interface PipeResponseOptions {
+  overrideStatus?: number;
+  /** Per-chunk idle timeout in milliseconds. Resets whenever a chunk arrives. */
+  idleTimeoutMs?: number;
+  /** Optional abort signal to cancel reading the upstream stream. */
+  signal?: AbortSignal;
+  /** Called if `idleTimeoutMs` fires while waiting for the next chunk. */
+  onTimeout?: () => void;
+}
+
 /**
  * Stream a Web `Response` body directly to a Node `http.ServerResponse` without
- * buffering the whole payload in memory, handling backpressure and client disconnects.
+ * buffering the whole payload in memory, handling backpressure, idle timeouts,
+ * and client disconnects.
  */
 export async function pipeWebResponseToNode(
   webRes: Response,
   res: http.ServerResponse,
-  options: { overrideStatus?: number } = {},
+  options: PipeResponseOptions = {},
 ): Promise<void> {
   if (res.destroyed || res.writableEnded) {
     void webRes.body?.cancel().catch(() => undefined);
@@ -325,17 +337,44 @@ export async function pipeWebResponseToNode(
   }
 
   const reader = webRes.body.getReader();
+  let timedOut = false;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const idleTimeoutMs = options.idleTimeoutMs ?? 0;
+  const resetTimer = () => {
+    if (timer) clearTimeout(timer);
+    if (idleTimeoutMs > 0) {
+      timer = setTimeout(() => {
+        timedOut = true;
+        options.onTimeout?.();
+        void reader.cancel().catch(() => undefined);
+        if (!res.destroyed && !res.writableEnded) res.destroy(new Error('Upstream response timed out'));
+      }, idleTimeoutMs);
+    }
+  };
   const onClose = () => {
     if (!res.writableFinished) {
       void reader.cancel().catch(() => undefined);
     }
   };
+  const onAbort = () => {
+    void reader.cancel().catch(() => undefined);
+    if (!res.destroyed && !res.writableEnded) res.destroy();
+  };
+  if (options.signal?.aborted) {
+    await reader.cancel().catch(() => undefined);
+    if (!res.destroyed && !res.writableEnded) res.destroy();
+    return;
+  }
+  options.signal?.addEventListener('abort', onAbort, { once: true });
   res.once?.('close', onClose);
+  resetTimer();
 
   try {
     while (true) {
       const { done, value } = await reader.read();
+      if (timedOut) return;
       if (done) break;
+      resetTimer();
       if (res.destroyed || res.writableEnded) {
         await reader.cancel().catch(() => undefined);
         return;
@@ -345,15 +384,15 @@ export async function pipeWebResponseToNode(
         if (!canContinue) {
           await new Promise<void>((resolve) => {
             const onDrain = () => {
-              res.off('close', onDone);
+              res.off?.('close', onDone);
               resolve();
             };
             const onDone = () => {
-              res.off('drain', onDrain);
+              res.off?.('drain', onDrain);
               resolve();
             };
-            res.once('drain', onDrain);
-            res.once('close', onDone);
+            res.once?.('drain', onDrain);
+            res.once?.('close', onDone);
           });
         }
       }
@@ -366,6 +405,112 @@ export async function pipeWebResponseToNode(
       res.destroy();
     }
   } finally {
+    if (timer) clearTimeout(timer);
+    options.signal?.removeEventListener('abort', onAbort);
     res.off?.('close', onClose);
   }
+}
+
+/**
+ * Adapt a Web `Response` into a Node `http.IncomingMessage`-compatible readable stream
+ * so existing streaming transformers (`forwardNativeGeneration`) can consume
+ * `electron.net.fetch` responses without double-decompressing encoded bodies.
+ */
+export function webResponseToNodeIncomingMessage(
+  webRes: Response,
+  options: Pick<PipeResponseOptions, 'idleTimeoutMs' | 'signal' | 'onTimeout'> = {},
+): http.IncomingMessage {
+  const pass = new PassThrough();
+  const adapted = pass as unknown as http.IncomingMessage;
+  adapted.statusCode = webRes.status;
+  adapted.headers = buildNodeResponseHeaders(webRes.headers) as http.IncomingHttpHeaders;
+
+  if (!webRes.body) {
+    pass.end();
+    return adapted;
+  }
+
+  const reader = webRes.body.getReader();
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let timedOut = false;
+  const idleTimeoutMs = options.idleTimeoutMs ?? 0;
+
+  const cleanup = () => {
+    if (timer) clearTimeout(timer);
+    timer = undefined;
+    options.signal?.removeEventListener('abort', onAbort);
+    pass.off('close', onClose);
+  };
+  const resetTimer = () => {
+    if (timer) clearTimeout(timer);
+    if (idleTimeoutMs > 0) {
+      timer = setTimeout(() => {
+        timedOut = true;
+        options.onTimeout?.();
+        void reader.cancel().catch(() => undefined);
+        pass.destroy(
+          Object.assign(new Error(`Google API request timed out after ${idleTimeoutMs}ms`), {
+            name: 'TimeoutError',
+            code: 'ETIMEDOUT',
+          }),
+        );
+      }, idleTimeoutMs);
+    }
+  };
+  const onClose = () => {
+    void reader.cancel().catch(() => undefined);
+  };
+  const onAbort = () => {
+    void reader.cancel().catch(() => undefined);
+    if (!pass.destroyed) pass.destroy(options.signal?.reason instanceof Error ? options.signal.reason : new Error('Aborted'));
+  };
+
+  if (options.signal?.aborted) {
+    void reader.cancel().catch(() => undefined);
+    pass.destroy(options.signal.reason instanceof Error ? options.signal.reason : new Error('Aborted'));
+    return adapted;
+  }
+
+  options.signal?.addEventListener('abort', onAbort, { once: true });
+  pass.once('close', onClose);
+  resetTimer();
+
+  void (async () => {
+    try {
+      while (true) {
+        const { done, value } = await reader.read();
+        if (timedOut || pass.destroyed) break;
+        if (done) {
+          pass.end();
+          break;
+        }
+        resetTimer();
+        if (value && value.byteLength > 0) {
+          const canContinue = pass.write(value);
+          if (!canContinue) {
+            await new Promise<void>((resolve) => {
+              const onDrain = () => {
+                pass.off('close', onDone);
+                resolve();
+              };
+              const onDone = () => {
+                pass.off('drain', onDrain);
+                resolve();
+              };
+              pass.once('drain', onDrain);
+              pass.once('close', onDone);
+            });
+          }
+        }
+      }
+    } catch (error) {
+      if (!pass.destroyed) {
+        pass.destroy(error instanceof Error ? error : new Error(String(error)));
+      }
+    } finally {
+      cleanup();
+    }
+  })();
+
+  return adapted;
 }

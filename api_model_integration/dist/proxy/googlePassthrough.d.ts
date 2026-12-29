@@ -12,6 +12,7 @@
  * 3. Startup/control endpoints use bounded 15s/20s timeouts instead of stalling 120s.
  */
 import type * as http from 'node:http';
+import type { NativeSubagentRouting } from './nativeSubagentResponse';
 import { type OrchestratorRoleIds } from './modelCatalog';
 /** Abort all in-flight passthrough/control upstream requests on proxy shutdown. */
 export declare function stopPassthroughRequests(): void;
@@ -37,6 +38,23 @@ export interface ExperimentsForwardDeps {
     };
     isShuttingDown?: () => boolean;
 }
+export interface OfficialGenerationDeps {
+    redactUrlForLog: (url: string | undefined) => string;
+    resolveGoogleProxyTimeoutMs: (isGeneration: boolean) => number;
+    largeRequestWarnBytes: number;
+    ensureCloudCodeFunctionCallSignatures: (body: Buffer) => Buffer;
+    proactivelyCleanAnthropicHistory: (body: Buffer) => Buffer;
+    classifyCloudCodeSignatureError: (status: number, errorText: string) => 'gemini' | 'anthropic' | null;
+    rewriteCloudCodeThoughtSignatures: (body: Buffer) => Buffer | null;
+    tryRewriteAnthropicSignatureError: (body: Buffer) => Buffer | null;
+    forwardNativeGeneration: (upstream: http.IncomingMessage, downstream: http.ServerResponse, routing: NativeSubagentRouting, streamHint: boolean) => Promise<void>;
+    isShuttingDown?: () => boolean;
+}
+export interface OfficialGenerationOptions {
+    nativeSubagent?: NativeSubagentRouting;
+    cloudCodeOrigin?: string;
+    retriedSignatureSentinel?: boolean;
+}
 /** Clear cached experiments payload (called on proxy stop and between tests). */
 export declare function clearExperimentsCache(): void;
 /**
@@ -61,4 +79,11 @@ export declare function forwardCloudCodeCatalogWithTransport(req: http.IncomingM
  * and stall plugin/sidecar initialization.
  */
 export declare function forwardCloudCodeExperimentsWithTransport(req: http.IncomingMessage, res: http.ServerResponse, body: Buffer, targetUrl: string, roleIds: OrchestratorRoleIds, deps: ExperimentsForwardDeps): Promise<void>;
+/**
+ * Forward official Google generation requests (`generateContent` / `streamGenerateContent`)
+ * through Electron `net.fetch` while preserving thoughtSignature 400 sentinel recovery,
+ * Anthropic thinking-signature stripping, `nativeSubagent` interception, 300s idle timeout,
+ * and graceful shutdown cancellation.
+ */
+export declare function forwardOfficialGenerationWithTransport(req: http.IncomingMessage, res: http.ServerResponse, reqBody: Buffer, deps: OfficialGenerationDeps, options?: OfficialGenerationOptions): Promise<void>;
 //# sourceMappingURL=googlePassthrough.d.ts.map
