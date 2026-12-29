@@ -36,25 +36,31 @@ function loadDistModules() {
   return { configLoader, configWriter, modelDiscovery, providerRegistry, subagentModels, modelIdentity };
 }
 
-function readSlotUsage(modelIdentity, modelsCount) {
+export function readSlotUsage(modelIdentity, activeVariants, dataDir = DATA_DIR) {
+  const capacity = modelIdentity?.NATIVE_MODEL_CAPACITY || 1651;
+  let used = 0;
   try {
-    const cap = modelIdentity.NATIVE_MODEL_CAPACITY || 16;
-    const allocated = modelIdentity.allocateModelIdentities
-      ? modelIdentity.allocateModelIdentities(
-          Array.from({ length: modelsCount }, (_, i) => ({ name: `m_${i}` })),
-          DATA_DIR,
-        )
-      : [];
-    const used = Array.isArray(allocated) ? allocated.length : modelsCount;
-    return {
-      used,
-      capacity: cap,
-      remaining: Math.max(0, cap - used),
-      activeVariants: modelsCount,
-    };
+    const filename = path.join(dataDir, 'custom_model_identities.json');
+    if (fs.existsSync(filename)) {
+      const parsed = JSON.parse(fs.readFileSync(filename, 'utf8'));
+      const set = new Set();
+      for (const idx of Object.values(parsed?.assignments || {})) {
+        if (Number.isInteger(idx)) set.add(idx);
+      }
+      for (const idx of parsed?.reserved || []) {
+        if (Number.isInteger(idx)) set.add(idx);
+      }
+      used = set.size;
+    }
   } catch {
-    return { used: modelsCount, capacity: 16, remaining: Math.max(0, 16 - modelsCount), activeVariants: modelsCount };
+    used = activeVariants;
   }
+  return {
+    used,
+    capacity,
+    remaining: Math.max(0, capacity - used),
+    activeVariants,
+  };
 }
 
 export async function buildDashboardSnapshot() {
@@ -243,12 +249,11 @@ export function createBifrostMcpServer() {
       title: 'Save custom provider',
       description: 'Create or update a custom OpenAI/Anthropic/Gemini/Responses provider.',
       inputSchema: {
-        scopeKey: z.string().optional(),
-        displayName: z.string().min(1),
+        name: z.string().min(1),
+        previousName: z.string().optional(),
         baseUrl: z.string().min(1),
         apiMode: z.string().optional(),
         apiKey: z.string().optional(),
-        headers: z.record(z.string(), z.string()).optional(),
       },
       _meta: APP_ONLY,
     },
@@ -257,12 +262,11 @@ export function createBifrostMcpServer() {
         const { configWriter, providerRegistry } = loadDistModules();
         const apiMode = args.apiMode ? providerRegistry.canonicalApiMode(args.apiMode) : undefined;
         configWriter.saveCustomProvider(DATA_DIR, {
-          scopeKey: args.scopeKey,
-          displayName: args.displayName,
+          name: args.name,
+          previousName: args.previousName,
           baseUrl: args.baseUrl,
           apiMode,
           apiKey: args.apiKey,
-          headers: args.headers,
         });
         const liveRefresh = await triggerLiveModelRefresh();
         const dashboard = await buildDashboardSnapshot();
@@ -347,21 +351,33 @@ export function createBifrostMcpServer() {
       description: 'Enable or disable a discovered model for a provider.',
       inputSchema: {
         scopeKey: z.string().min(1),
-        isCustom: z.boolean().optional(),
-        externalModelName: z.string().min(1),
+        modelId: z.string().min(1),
         enabled: z.boolean(),
+        isCustom: z.boolean().optional(),
         displayName: z.string().optional(),
-        thinkingLevels: z.array(z.string()).optional(),
+        contextWindow: z.number().optional(),
+        maxOutputTokens: z.number().optional(),
         supportsThinking: z.boolean().optional(),
         supportsVision: z.boolean().optional(),
-        nativeRoles: z.array(z.string()).optional(),
+        thinkingLevels: z.array(z.string()).optional(),
       },
       _meta: APP_ONLY,
     },
     async (args) => {
       try {
         const { configWriter } = loadDistModules();
-        configWriter.toggleProviderModel(DATA_DIR, args);
+        configWriter.toggleProviderModel(DATA_DIR, {
+          scopeKey: args.scopeKey,
+          modelId: args.modelId,
+          enabled: args.enabled,
+          isCustom: args.isCustom,
+          displayName: args.displayName,
+          contextWindow: args.contextWindow,
+          maxOutputTokens: args.maxOutputTokens,
+          supportsThinking: args.supportsThinking,
+          supportsVision: args.supportsVision,
+          thinkingLevels: args.thinkingLevels,
+        });
         const liveRefresh = await triggerLiveModelRefresh();
         const dashboard = await buildDashboardSnapshot();
         return jsonToolResult(args.enabled ? '已启用模型' : '已禁用模型', { success: true, liveRefresh, dashboard });
@@ -375,24 +391,33 @@ export function createBifrostMcpServer() {
     'bifrost_update_model_thinking',
     {
       title: 'Update model config',
-      description: 'Update thinking levels, display name, vision flag, or Orchestrator/Executor roles for a model.',
+      description: 'Update thinking mode/levels, display name, or Orchestrator/Executor roles for a model.',
       inputSchema: {
         scopeKey: z.string().min(1),
+        modelKey: z.string().min(1),
         isCustom: z.boolean().optional(),
-        externalModelName: z.string().min(1),
+        thinkingMode: z.enum(['auto', 'off', 'fixed', 'multi']).optional(),
+        thinkingLevels: z.array(z.string()).optional(),
+        fixedEffort: z.string().optional(),
         displayName: z.string().optional(),
         resetDisplayName: z.boolean().optional(),
-        thinkingLevels: z.array(z.string()).optional(),
-        supportsThinking: z.boolean().optional(),
-        supportsVision: z.boolean().optional(),
-        nativeRoles: z.array(z.string()).optional(),
+        nativeRoles: z.array(z.enum(['orchestrator', 'executor'])).optional(),
       },
       _meta: APP_ONLY,
     },
     async (args) => {
       try {
         const { configWriter } = loadDistModules();
-        configWriter.updateModelConfig(DATA_DIR, args);
+        configWriter.updateModelConfig(DATA_DIR, {
+          scopeKey: args.scopeKey,
+          modelKey: args.modelKey,
+          isCustom: args.isCustom,
+          thinkingMode: args.thinkingMode,
+          thinkingLevels: args.thinkingLevels,
+          fixedEffort: args.fixedEffort,
+          displayName: args.resetDisplayName ? '' : args.displayName,
+          nativeRoles: args.nativeRoles,
+        });
         const liveRefresh = await triggerLiveModelRefresh();
         const dashboard = await buildDashboardSnapshot();
         return jsonToolResult('已更新模型配置', { success: true, liveRefresh, dashboard });

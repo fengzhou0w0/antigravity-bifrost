@@ -4,22 +4,31 @@ import os from 'node:os';
 import path from 'node:path';
 import { describe, it } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { redactLogLine, scheduleDetachedPatchOp } from '../ops.mjs';
+import { redactLogLine, runDoctor, scheduleDetachedPatchOp } from '../ops.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const REPO_ROOT = path.resolve(__dirname, '..', '..');
 
 describe('plugin/ops', () => {
-  it('redacts bearer tokens, sk- keys, and auth headers from logs', () => {
+  it('redacts bearer tokens, sk- keys, AIza keys, query keys, and auth headers from logs', () => {
     const line =
-      'Authorization: Bearer abc.def.ghi api_key=secret123 sk-1234567890abcdef x-api-key: tok999';
+      'Authorization: Bearer abc.def.ghi api_key=secret123 sk-1234567890abcdef AIzaSyD1234567890abcdef12345678 ?key=qsecret99 x-api-key: tok999';
     const redacted = redactLogLine(line);
     assert.ok(!redacted.includes('abc.def.ghi'));
     assert.ok(!redacted.includes('secret123'));
     assert.ok(!redacted.includes('sk-1234567890abcdef'));
+    assert.ok(!redacted.includes('AIzaSyD1234567890abcdef12345678'));
+    assert.ok(!redacted.includes('qsecret99'));
     assert.ok(!redacted.includes('tok999'));
     assert.ok(redacted.includes('[REDACTED]'));
+  });
+
+  it('runDoctor returns structured checks from doctor.mjs', async () => {
+    const res = await runDoctor(REPO_ROOT);
+    assert.ok(Array.isArray(res.checks));
+    assert.ok(res.checks.length > 0);
+    assert.equal(typeof res.ok, 'boolean');
   });
 
   it('refuses detached patch operations without explicit confirmation', async () => {
@@ -41,9 +50,21 @@ describe('plugin/ops', () => {
 });
 
 describe('plugin/mcp-server', () => {
-  it('imports cleanly and creates MCP server instance', async () => {
+  it('imports cleanly, computes read-only slotUsage with NATIVE_MODEL_CAPACITY, and creates MCP server', async () => {
     const mod = await import('../mcp-server.mjs');
     const server = mod.createBifrostMcpServer();
     assert.ok(server);
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'bifrost-slot-test-'));
+    try {
+      fs.writeFileSync(
+        path.join(tmp, 'custom_model_identities.json'),
+        JSON.stringify({ assignments: { a: 0, b: 1 }, reserved: [2] }),
+        'utf8',
+      );
+      const usage = mod.readSlotUsage({ NATIVE_MODEL_CAPACITY: 1651 }, 2, tmp);
+      assert.deepEqual(usage, { used: 3, capacity: 1651, remaining: 1648, activeVariants: 2 });
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
   });
 });

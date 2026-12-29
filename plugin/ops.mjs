@@ -43,6 +43,8 @@ export function redactLogLine(line) {
   return String(line)
     .replace(/\b(Bearer\s+)[A-Za-z0-9._~+/=-]+/gi, '$1[REDACTED]')
     .replace(/\b(sk-[A-Za-z0-9_-]{8,})\b/g, '[REDACTED]')
+    .replace(/\b(AIza[0-9A-Za-z_-]{20,})\b/g, '[REDACTED]')
+    .replace(/([?&]key=)[^&\s"']+/gi, '$1[REDACTED]')
     .replace(/((?:api[_-]?key|x-api-key|authorization|token)\s*[:=]\s*["']?)[^\s"',}]+/gi, '$1[REDACTED]');
 }
 
@@ -121,11 +123,11 @@ export async function runDoctor(repoRoot) {
           resources: resolveAntigravityResourcesDir(),
           dist: path.join(integrationDir, 'dist'),
         });
-        if (Array.isArray(result)) {
+        if (result && Array.isArray(result.checks)) {
           return {
-            ok: !result.some((c) => c?.status === 'error'),
-            checks: result,
-            output: result.map((c) => `[${String(c.status).toUpperCase()}] ${c.name}: ${c.message}`).join('\n'),
+            ok: Boolean(result.healthy),
+            checks: result.checks,
+            output: result.checks.map((c) => `[${String(c.status).toUpperCase()}] ${c.name}: ${c.message}`).join('\n'),
           };
         }
       }
@@ -207,8 +209,10 @@ export async function pullAndBuild(repoRoot) {
     }
   }
   const integrationDir = path.join(repoRoot, 'api_model_integration');
-  const buildCmd = process.platform === 'win32' ? 'npm.cmd' : 'npm';
-  const buildRes = await runCmd(buildCmd, ['run', 'build'], { cwd: integrationDir, timeout: 60000 });
+  const buildRes =
+    process.platform === 'win32'
+      ? await runCmd('cmd.exe', ['/d', '/s', '/c', 'npm run build'], { cwd: integrationDir, timeout: 60000 })
+      : await runCmd('npm', ['run', 'build'], { cwd: integrationDir, timeout: 60000 });
   if (!buildRes.ok) {
     return { ok: false, step: 'build', error: (buildRes.stderr || buildRes.stdout).trim() };
   }
