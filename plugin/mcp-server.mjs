@@ -548,8 +548,18 @@ export function createBifrostMcpServer() {
   return server;
 }
 
-const isMain = process.argv[1] && path.resolve(process.argv[1]) === __filename;
-if (isMain) {
+function isMainModule() {
+  if (!process.argv[1]) return false;
+  try {
+    const a = fs.realpathSync(process.argv[1]);
+    const b = fs.realpathSync(__filename);
+    return process.platform === 'win32' ? a.toLowerCase() === b.toLowerCase() : a === b;
+  } catch {
+    return path.resolve(process.argv[1]) === __filename;
+  }
+}
+
+if (isMainModule()) {
   const server = createBifrostMcpServer();
   const transport = new StdioServerTransport();
   await server.connect(transport);

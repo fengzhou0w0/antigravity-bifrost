@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { execFile } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -66,5 +67,28 @@ describe('plugin/mcp-server', () => {
     } finally {
       fs.rmSync(tmp, { recursive: true, force: true });
     }
+  });
+
+  it('responds to JSON-RPC initialize over stdio when launched directly', async () => {
+    const serverPath = path.resolve(__dirname, '..', 'mcp-server.mjs');
+    const req = JSON.stringify({
+      jsonrpc: '2.0',
+      id: 1,
+      method: 'initialize',
+      params: {
+        protocolVersion: '2024-11-05',
+        capabilities: {},
+        clientInfo: { name: 'test', version: '1.0.0' },
+      },
+    });
+    const stdout = await new Promise((resolve, reject) => {
+      const child = execFile(process.execPath, [serverPath], { timeout: 8000 }, (err, out) => {
+        if (err && !out) reject(err);
+        else resolve(String(out || ''));
+      });
+      child.stdin.write(`${req}\n`);
+      child.stdin.end();
+    });
+    assert.match(stdout, /"serverInfo":\{"name":"antigravity-bifrost"/);
   });
 });
