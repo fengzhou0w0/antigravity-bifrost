@@ -1,0 +1,50 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>AGY Bifrost</title>
+  <style>/*__INLINE_CSS__*/</style>
+</head>
+<body>
+  <div id="app" class="bf-root">
+    <header class="bf-header">
+      <div class="bf-brand">
+        <div class="bf-title-row">
+          <h1 class="bf-title">AGY Bifrost</h1>
+          <span id="bf-version" class="bf-badge">v2.43.1</span>
+        </div>
+        <div class="bf-pills">
+          <span id="bf-pill-proxy" class="bf-pill">代理检测中</span>
+          <span id="bf-pill-preflight" class="bf-pill">预检检测中</span>
+        </div>
+      </div>
+      <div class="bf-header-actions">
+        <button id="bf-btn-folder" class="bf-btn" type="button">配置目录</button>
+        <button id="bf-btn-refresh" class="bf-btn bf-btn-primary" type="button">刷新</button>
+      </div>
+    </header>
+
+    <div id="bf-toast" class="bf-toast" hidden></div>
+    <div id="bf-confirm" class="bf-confirm" hidden>
+      <div id="bf-confirm-text" class="bf-confirm-text"></div>
+      <div class="bf-confirm-actions">
+        <button id="bf-confirm-cancel" class="bf-btn" type="button">取消</button>
+        <button id="bf-confirm-ok" class="bf-btn bf-btn-danger" type="button">确认执行</button>
+      </div>
+    </div>
+
+    <nav class="bf-tabs" role="tablist">
+      <button class="bf-tab active" data-tab="overview" type="button">总览与运维</button>
+      <button class="bf-tab" data-tab="models" type="button">模型与思考等级</button>
+      <button class="bf-tab" data-tab="providers" type="button">提供方与密钥</button>
+      <button class="bf-tab" data-tab="subagents" type="button">子代理四档路由</button>
+    </nav>
+
+    <main id="bf-main" class="bf-main">
+      <div class="bf-loading">正在连接 AGY Bifrost 控制台...</div>
+    </main>
+  </div>
+  <script>/*__INLINE_JS__*/</script>
+</body>
+</html>

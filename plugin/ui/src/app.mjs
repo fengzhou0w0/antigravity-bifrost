@@ -1,0 +1,998 @@
+import {
+  App,
+  applyDocumentTheme,
+  applyHostStyleVariables,
+} from '@modelcontextprotocol/ext-apps';
+
+const LEVEL_ORDER = ['default', 'low', 'medium', 'high', 'xhigh', 'max'];
+const THINKING_KEYS = ['low', 'medium', 'high', 'xhigh', 'max'];
+const LEVEL_LABELS = {
+  default: '默认',
+  low: 'Low',
+  medium: 'Medium',
+  high: 'High',
+  xhigh: 'XHigh',
+  max: 'Max',
+};
+const LEVEL_SUFFIX_RE = /^(.*?)\s*\((Low|Medium|High|XHigh|Max)\)\s*$/i;
+const TIER_DEFS = [
+  { key: 'inherit', label: '默认继承' },
+  { key: 'flash_lite', label: 'Flash Lite' },
+  { key: 'flash', label: 'Flash' },
+  { key: 'pro', label: 'Pro' },
+];
+const API_MODES = [
+  { value: 'openai_chat', label: 'OpenAI Chat (/chat/completions)' },
+  { value: 'codex_responses', label: 'OpenAI Responses (/responses)' },
+  { value: 'anthropic', label: 'Anthropic Messages (/messages)' },
+  { value: 'gemini', label: 'Gemini Native' },
+];
+
+const app = new App({ name: 'AGY Bifrost', version: '2.43.1' }, {});
+
+let state = {
+  activeTab: 'overview',
+  dashboard: null,
+  doctorOutput: '',
+  updateInfo: null,
+  modelSearch: '',
+  providerSearch: '',
+  expandedProvider: null,
+  discoveredByScope: {},
+  showAddCustom: false,
+  confirmAction: null,
+  toastTimer: null,
+  subagentSaveSeq: 0,
+};
+
+function el(tag, className = '', text = '') {
+  const node = document.createElement(tag);
+  if (className) node.className = className;
+  if (text !== '') node.textContent = text;
+  return node;
+}
+
+function btn(label, onClick, className = 'bf-btn', disabled = false) {
+  const b = el('button', className, label);
+  b.type = 'button';
+  b.disabled = disabled;
+  b.addEventListener('click', onClick);
+  return b;
+}
+
+function showToast(text, kind = 'info', duration = 3500) {
+  const box = document.getElementById('bf-toast');
+  if (!box) return;
+  box.textContent = text;
+  box.className = `bf-toast ${kind === 'err' ? 'err' : kind === 'ok' ? 'ok' : ''}`;
+  box.hidden = false;
+  if (state.toastTimer) clearTimeout(state.toastTimer);
+  if (duration > 0) {
+    state.toastTimer = setTimeout(() => {
+      box.hidden = true;
+    }, duration);
+  }
+}
+
+function requestConfirm(text, onConfirm) {
+  state.confirmAction = onConfirm;
+  const wrap = document.getElementById('bf-confirm');
+  const textEl = document.getElementById('bf-confirm-text');
+  if (wrap && textEl) {
+    textEl.textContent = text;
+    wrap.hidden = false;
+  }
+}
+
+function hideConfirm() {
+  state.confirmAction = null;
+  const wrap = document.getElementById('bf-confirm');
+  if (wrap) wrap.hidden = true;
+}
+
+async function callTool(name, args = {}) {
+  const res = await app.callServerTool({ name, arguments: args });
+  const data = res?.structuredContent || null;
+  if (res?.isError) {
+    const msg =
+      data?.error ||
+      res?.content?.map((c) => c.text).filter(Boolean).join('\n') ||
+      `调用 ${name} 失败`;
+    throw new Error(msg);
+  }
+  return data;
+}
+
+function applyDashboard(data) {
+  if (!data) return;
+  state.dashboard = data;
+  updateHeader();
+  render();
+}
+
+async function refreshDashboard() {
+  try {
+    const data = await callTool('bifrost_get_dashboard');
+    applyDashboard(data);
+  } catch (err) {
+    showToast(`刷新失败：${err.message}`, 'err');
+  }
+}
+
+function updateHeader() {
+  const d = state.dashboard;
+  const ver = document.getElementById('bf-version');
+  if (ver && d?.version) ver.textContent = `v${d.version}`;
+
+  const proxyPill = document.getElementById('bf-pill-proxy');
+  if (proxyPill) {
+    const ok = Boolean(d?.patchStatus?.proxyHealthy);
+    proxyPill.textContent = ok ? '本地代理在线 (50999)' : '本地代理未响应';
+    proxyPill.className = `bf-pill ${ok ? 'ok' : 'err'}`;
+  }
+
+  const pfPill = document.getElementById('bf-pill-preflight');
+  if (pfPill) {
+    const ok = Boolean(d?.patchStatus?.preflightOk);
+    pfPill.textContent = ok ? '补丁预检通过' : '补丁预检未通过';
+    pfPill.className = `bf-pill ${ok ? 'ok' : 'warn'}`;
+  }
+}
+
+function groupLogicalModels(models) {
+  const groups = new Map();
+  for (const m of models || []) {
+    if (!m?.name) continue;
+    const rawDisplay = String(m.displayName || m.externalModelName || m.name).trim();
+    const match = LEVEL_SUFFIX_RE.exec(rawDisplay);
+    const familyLabel = String(m.baseDisplayName || (match ? match[1] : rawDisplay)).trim();
+    const scopeKey = m.scopeKey || m.provider || '';
+    const modelKey = m.modelKey || m.externalModelName || rawDisplay;
+    const key = `${scopeKey}::${modelKey}`;
+    if (!groups.has(key)) {
+      groups.set(key, {
+        key,
+        scopeKey,
+        modelKey,
+        isCustom: m.source === 'custom' || String(m.provider || '').startsWith('custom'),
+        provider: m.provider || scopeKey,
+        displayName: familyLabel,
+        externalModelName: m.externalModelName || modelKey,
+        thinkingLevels: new Set(),
+        nativeRoles: new Set(Array.isArray(m.nativeRoles) ? m.nativeRoles : []),
+        variants: [],
+      });
+    }
+    const g = groups.get(key);
+    g.variants.push(m);
+    const level = String(m.thinkingLevelVariant || m.reasoningEffort || (match ? match[2] : '') || '')
+      .trim()
+      .toLowerCase();
+    if (THINKING_KEYS.includes(level)) g.thinkingLevels.add(level);
+    if (Array.isArray(m.thinkingLevels)) {
+      for (const lv of m.thinkingLevels) {
+        const norm = String(lv || '').trim().toLowerCase();
+        if (THINKING_KEYS.includes(norm)) g.thinkingLevels.add(norm);
+      }
+    }
+    if (Array.isArray(m.nativeRoles)) {
+      for (const r of m.nativeRoles) g.nativeRoles.add(r);
+    }
+  }
+  return [...groups.values()];
+}
+
+function renderOverview(root) {
+  const d = state.dashboard;
+  const ps = d?.patchStatus || {};
+  const slot = d?.slotUsage || { used: 0, capacity: 1651, activeVariants: 0 };
+  const activeTiers = TIER_DEFS.filter((t) => Boolean(d?.subagentRouting?.tiers?.[t.key]?.model)).length;
+
+  const grid = el('div', 'bf-grid');
+  const addStat = (label, value, tone = '') => {
+    const box = el('div', 'bf-stat');
+    box.append(el('div', 'bf-stat-label', label));
+    box.append(el('div', `bf-stat-val ${tone}`, value));
+    grid.append(box);
+  };
+  addStat('本地代理 (50999)', ps.proxyHealthy ? '运行中' : '未响应', ps.proxyHealthy ? 'ok' : 'err');
+  addStat('补丁预检', ps.preflightOk ? '通过' : '需检查', ps.preflightOk ? 'ok' : 'warn');
+  addStat('已启用模型', `${slot.activeVariants} 变体 (${slot.used}/${slot.capacity})`);
+  addStat('子代理接管', activeTiers > 0 ? `${activeTiers} / 4 档位` : '全部跟随原生');
+  root.append(grid);
+
+  if (ps.lastOp) {
+    const opCard = el('div', 'bf-card');
+    const head = el('div', 'bf-card-head');
+    head.append(el('span', 'bf-card-title', '最近一次重启部署结果'));
+    head.append(el('span', `bf-pill ${ps.lastOp.ok ? 'ok' : 'err'}`, ps.lastOp.ok ? '成功' : '失败'));
+    opCard.append(head);
+    opCard.append(
+      el(
+        'p',
+        'bf-muted',
+        `操作：${ps.lastOp.mode || '-'} ｜ 完成时间：${ps.lastOp.finishedAt || '-'} ｜ ${ps.lastOp.message || ''}`,
+      ),
+    );
+    root.append(opCard);
+  }
+
+  const opsCard = el('div', 'bf-card');
+  opsCard.append(el('div', 'bf-card-title', '补丁运维与更新'));
+  opsCard.append(
+    el(
+      'p',
+      'bf-muted',
+      '所有会重启 Antigravity 的操作都会先执行只读预检（deploy.mjs --check），预检不通过不会关闭软件。',
+    ),
+  );
+  const actions = el('div', 'bf-row');
+  actions.append(
+    btn('一键体检', async () => {
+      try {
+        showToast('正在运行体检...', 'info', 0);
+        const res = await callTool('bifrost_run_doctor');
+        state.doctorOutput = res?.output || '体检完成';
+        showToast(res?.ok ? '体检通过' : '体检发现问题', res?.ok ? 'ok' : 'err');
+        render();
+      } catch (err) {
+        state.doctorOutput = err.message;
+        showToast(`体检失败：${err.message}`, 'err');
+        render();
+      }
+    }),
+    btn('检查更新', async () => {
+      try {
+        showToast('正在检查 GitHub 更新...', 'info', 0);
+        const res = await callTool('bifrost_check_update');
+        state.updateInfo = res;
+        showToast(res?.hasUpdate ? `发现新版本（落后 ${res.behind} 个提交）` : '已是最新版本', 'ok');
+        render();
+      } catch (err) {
+        showToast(`检查更新失败：${err.message}`, 'err');
+      }
+    }),
+    btn(
+      '拉取更新 + 重启部署',
+      () => {
+        requestConfirm('确认拉取最新代码、重新编译并关闭重启 Antigravity 部署补丁？当前对话会被中断。', async () => {
+          try {
+            const res = await callTool('bifrost_redeploy_and_restart', { confirm: true, pullFirst: true });
+            showToast(res?.started ? '已启动后台更新部署任务，Antigravity 即将重启...' : res?.error || '启动失败', res?.started ? 'ok' : 'err', 0);
+          } catch (err) {
+            showToast(`启动失败：${err.message}`, 'err');
+          }
+        });
+      },
+      'bf-btn bf-btn-primary',
+    ),
+    btn('重新部署并重启', () => {
+      requestConfirm('确认关闭并重启 Antigravity 重新部署当前补丁？当前对话会被中断。', async () => {
+        try {
+          const res = await callTool('bifrost_redeploy_and_restart', { confirm: true, pullFirst: false });
+          showToast(res?.started ? '已启动后台部署任务，Antigravity 即将重启...' : res?.error || '启动失败', res?.started ? 'ok' : 'err', 0);
+        } catch (err) {
+          showToast(`启动失败：${err.message}`, 'err');
+        }
+      });
+    }),
+    btn(
+      '还原官方文件并重启',
+      () => {
+        requestConfirm('确认还原 Antigravity 官方原始文件并重启？补丁将被卸载。', async () => {
+          try {
+            const res = await callTool('bifrost_restore_and_restart', { confirm: true });
+            showToast(res?.started ? '已启动后台还原任务，Antigravity 即将重启...' : res?.error || '启动失败', res?.started ? 'ok' : 'err', 0);
+          } catch (err) {
+            showToast(`启动失败：${err.message}`, 'err');
+          }
+        });
+      },
+      'bf-btn bf-btn-danger',
+      !ps.hasBackup,
+    ),
+  );
+  opsCard.append(actions);
+
+  if (state.updateInfo) {
+    const u = state.updateInfo;
+    opsCard.append(
+      el(
+        'p',
+        'bf-muted',
+        `分支：${u.branch || 'main'} ｜ 本地：${u.headShort || '-'} ｜ 远端：${u.remoteShort || '-'} ｜ ${u.dirty ? '有未提交修改' : '工作区干净'} ｜ ${u.hasUpdate ? `可拉取 ${u.behind} 个新提交` : '已是最新'}`,
+      ),
+    );
+  }
+  if (state.doctorOutput) {
+    opsCard.append(el('pre', 'bf-pre', state.doctorOutput));
+  }
+  root.append(opsCard);
+
+  const logCard = el('div', 'bf-card');
+  const logHead = el('div', 'bf-card-head');
+  logHead.append(el('span', 'bf-card-title', '最近代理日志（已自动脱敏）'));
+  logHead.append(
+    btn('刷新日志', async () => {
+      try {
+        const logs = await callTool('bifrost_get_logs', { maxLines: 80 });
+        if (state.dashboard) state.dashboard.logs = logs;
+        render();
+      } catch (err) {
+        showToast(`读取日志失败：${err.message}`, 'err');
+      }
+    }),
+  );
+  logCard.append(logHead);
+  const logLines = d?.logs?.lines || [];
+  logCard.append(el('pre', 'bf-pre', logLines.length ? logLines.join('\n') : '暂无 [Proxy] / [Model Patch] 日志。'));
+  root.append(logCard);
+}
+
+function renderModels(root) {
+  const d = state.dashboard;
+  const groups = groupLogicalModels(d?.models || []);
+
+  const topBar = el('div', 'bf-row-between');
+  const search = el('input', 'bf-input bf-grow');
+  search.type = 'search';
+  search.placeholder = '搜索已启用模型名称或 ID...';
+  search.value = state.modelSearch;
+  search.addEventListener('input', () => {
+    state.modelSearch = search.value;
+    render();
+  });
+  topBar.append(
+    search,
+    btn('重新加载配置', async () => {
+      try {
+        const res = await callTool('bifrost_reload_models');
+        applyDashboard(res?.dashboard);
+        showToast('已重新加载模型配置', 'ok');
+      } catch (err) {
+        showToast(`重载失败：${err.message}`, 'err');
+      }
+    }),
+  );
+  root.append(topBar);
+
+  if (!groups.length) {
+    root.append(el('div', 'bf-card bf-empty', '当前未启用任何自定义模型。请切换到「提供方与密钥」添加服务商并勾选模型。'));
+    return;
+  }
+
+  const q = state.modelSearch.trim().toLowerCase();
+  const filtered = q
+    ? groups.filter((g) => `${g.displayName} ${g.modelKey} ${g.provider}`.toLowerCase().includes(q))
+    : groups;
+
+  for (const g of filtered) {
+    const card = el('div', 'bf-card');
+    const head = el('div', 'bf-card-head');
+    const titleWrap = el('div', 'bf-row');
+    titleWrap.append(el('strong', '', g.displayName));
+    titleWrap.append(el('span', 'bf-badge', g.provider));
+    head.append(titleWrap);
+    head.append(
+      btn(
+        '停用',
+        async () => {
+          try {
+            const res = await callTool('bifrost_toggle_model', {
+              scopeKey: g.scopeKey,
+              modelId: g.externalModelName,
+              enabled: false,
+              isCustom: g.isCustom,
+            });
+            applyDashboard(res?.dashboard);
+            showToast(`已停用 ${g.displayName}`, 'ok');
+          } catch (err) {
+            showToast(`停用失败：${err.message}`, 'err');
+          }
+        },
+        'bf-btn bf-btn-danger',
+      ),
+    );
+    card.append(head);
+
+    // Inline rename
+    const renameRow = el('div', 'bf-row');
+    const nameInput = el('input', 'bf-input bf-grow');
+    nameInput.value = g.displayName;
+    nameInput.placeholder = '自定义显示名';
+    renameRow.append(
+      nameInput,
+      btn('改名', async () => {
+        try {
+          const res = await callTool('bifrost_update_model_thinking', {
+            scopeKey: g.scopeKey,
+            modelKey: g.modelKey,
+            isCustom: g.isCustom,
+            displayName: nameInput.value.trim(),
+          });
+          applyDashboard(res?.dashboard);
+          showToast('已更新显示名', 'ok');
+        } catch (err) {
+          showToast(`改名失败：${err.message}`, 'err');
+        }
+      }),
+      btn('恢复默认名', async () => {
+        try {
+          const res = await callTool('bifrost_update_model_thinking', {
+            scopeKey: g.scopeKey,
+            modelKey: g.modelKey,
+            isCustom: g.isCustom,
+            resetDisplayName: true,
+          });
+          applyDashboard(res?.dashboard);
+          showToast('已恢复默认名称', 'ok');
+        } catch (err) {
+          showToast(`操作失败：${err.message}`, 'err');
+        }
+      }),
+    );
+    card.append(renameRow);
+
+    // Thinking levels chips
+    const lvRow = el('div', 'bf-row');
+    lvRow.append(el('span', 'bf-muted', '思考档位：'));
+    const activeSet = new Set(g.thinkingLevels);
+    for (const lv of THINKING_KEYS) {
+      const chip = el('button', `bf-chip ${activeSet.has(lv) ? 'active' : ''}`, LEVEL_LABELS[lv]);
+      chip.type = 'button';
+      chip.addEventListener('click', async () => {
+        const nextSet = new Set(activeSet);
+        if (nextSet.has(lv)) nextSet.delete(lv);
+        else nextSet.add(lv);
+        const nextLevels = THINKING_KEYS.filter((k) => nextSet.has(k));
+        try {
+          const res = await callTool('bifrost_update_model_thinking', {
+            scopeKey: g.scopeKey,
+            modelKey: g.modelKey,
+            isCustom: g.isCustom,
+            thinkingMode: nextLevels.length ? 'multi' : 'off',
+            thinkingLevels: nextLevels,
+          });
+          applyDashboard(res?.dashboard);
+          showToast('已更新思考档位', 'ok');
+        } catch (err) {
+          showToast(`更新思考档位失败：${err.message}`, 'err');
+        }
+      });
+      lvRow.append(chip);
+    }
+    card.append(lvRow);
+
+    // Native Orchestrator / Executor roles
+    const roleRow = el('div', 'bf-row');
+    roleRow.append(el('span', 'bf-muted', '原生角色：'));
+    for (const [roleKey, roleLabel] of [
+      ['orchestrator', 'Orchestrator'],
+      ['executor', 'Executor'],
+    ]) {
+      const lbl = el('label', 'bf-check');
+      const chk = el('input');
+      chk.type = 'checkbox';
+      chk.checked = g.nativeRoles.has(roleKey);
+      chk.addEventListener('change', async () => {
+        const nextRoles = new Set(g.nativeRoles);
+        if (chk.checked) nextRoles.add(roleKey);
+        else nextRoles.delete(roleKey);
+        try {
+          const res = await callTool('bifrost_update_model_thinking', {
+            scopeKey: g.scopeKey,
+            modelKey: g.modelKey,
+            isCustom: g.isCustom,
+            nativeRoles: [...nextRoles],
+          });
+          applyDashboard(res?.dashboard);
+          showToast('已更新原生角色设置', 'ok');
+        } catch (err) {
+          chk.checked = !chk.checked;
+          showToast(`更新失败：${err.message}`, 'err');
+        }
+      });
+      lbl.append(chk, el('span', '', roleLabel));
+      roleRow.append(lbl);
+    }
+    card.append(roleRow);
+    root.append(card);
+  }
+}
+
+function renderProviders(root) {
+  const providers = state.dashboard?.providers || [];
+  const topBar = el('div', 'bf-row-between');
+  const search = el('input', 'bf-input bf-grow');
+  search.type = 'search';
+  search.placeholder = '搜索服务商预设或自定义节点...';
+  search.value = state.providerSearch;
+  search.addEventListener('input', () => {
+    state.providerSearch = search.value;
+    render();
+  });
+  topBar.append(
+    search,
+    btn(
+      state.showAddCustom ? '收起表单' : '+ 添加自定义提供方',
+      () => {
+        state.showAddCustom = !state.showAddCustom;
+        render();
+      },
+      'bf-btn bf-btn-primary',
+    ),
+  );
+  root.append(topBar);
+
+  if (state.showAddCustom) {
+    const formCard = el('div', 'bf-card');
+    formCard.append(el('div', 'bf-card-title', '新增自定义 OpenAI / Anthropic / Gemini 节点'));
+    const nameIn = el('input', 'bf-input');
+    nameIn.placeholder = '节点名称（例如：我的中转站）';
+    const urlIn = el('input', 'bf-input');
+    urlIn.placeholder = 'Base URL（例如：https://api.example.com/v1）';
+    const modeSel = el('select', 'bf-select');
+    for (const m of API_MODES) {
+      const opt = el('option', '', m.label);
+      opt.value = m.value;
+      modeSel.append(opt);
+    }
+    const keyIn = el('input', 'bf-input');
+    keyIn.type = 'password';
+    keyIn.placeholder = 'API Key（留空则稍后配置）';
+    formCard.append(nameIn, urlIn, modeSel, keyIn);
+    formCard.append(
+      btn(
+        '保存节点',
+        async () => {
+          if (!nameIn.value.trim() || !urlIn.value.trim()) {
+            showToast('请填写节点名称和 Base URL', 'err');
+            return;
+          }
+          try {
+            const res = await callTool('bifrost_save_custom_provider', {
+              name: nameIn.value.trim(),
+              baseUrl: urlIn.value.trim(),
+              apiMode: modeSel.value,
+              apiKey: keyIn.value.trim() || undefined,
+            });
+            state.showAddCustom = false;
+            applyDashboard(res?.dashboard);
+            showToast('已新增自定义提供方', 'ok');
+          } catch (err) {
+            showToast(`保存失败：${err.message}`, 'err');
+          }
+        },
+        'bf-btn bf-btn-primary',
+      ),
+    );
+    root.append(formCard);
+  }
+
+  const q = state.providerSearch.trim().toLowerCase();
+  const sorted = [...providers].sort((a, b) => {
+    const sa = (a.isCustom ? 2 : 0) + (a.hasApiKey ? 1 : 0);
+    const sb = (b.isCustom ? 2 : 0) + (b.hasApiKey ? 1 : 0);
+    if (sa !== sb) return sb - sa;
+    return String(a.displayName || a.scopeKey).localeCompare(String(b.displayName || b.scopeKey));
+  });
+  const list = q
+    ? sorted.filter((p) => `${p.displayName || ''} ${p.scopeKey || ''} ${p.baseUrl || ''}`.toLowerCase().includes(q))
+    : sorted;
+
+  for (const p of list) {
+    const expanded = state.expandedProvider === p.scopeKey;
+    const card = el('div', 'bf-card');
+    const head = el('div', 'bf-card-head');
+    const left = el('div', 'bf-row');
+    left.append(el('strong', '', p.displayName || p.scopeKey));
+    if (p.isCustom) left.append(el('span', 'bf-badge', '自定义'));
+    left.append(el('span', `bf-pill ${p.hasApiKey ? 'ok' : ''}`, p.hasApiKey ? '已配密钥' : '未配密钥'));
+    head.append(left);
+    head.append(
+      btn(expanded ? '收起' : '配置', () => {
+        state.expandedProvider = expanded ? null : p.scopeKey;
+        render();
+      }),
+    );
+    card.append(head);
+
+    if (expanded) {
+      const keyIn = el('input', 'bf-input bf-grow');
+      keyIn.type = 'password';
+      keyIn.placeholder = p.maskedApiKey ? `已保存（${p.maskedApiKey}），留空保持不变` : '输入 API Key';
+      const urlIn = el('input', 'bf-input bf-grow');
+      urlIn.placeholder = 'Base URL';
+      urlIn.value = p.baseUrl || '';
+      const modeSel = el('select', 'bf-select');
+      for (const m of API_MODES) {
+        const opt = el('option', '', m.label);
+        opt.value = m.value;
+        modeSel.append(opt);
+      }
+      if (p.apiMode) modeSel.value = p.apiMode;
+
+      card.append(urlIn, modeSel, keyIn);
+      const actRow = el('div', 'bf-row');
+      actRow.append(
+        btn(
+          '保存凭据',
+          async () => {
+            try {
+              const res = await callTool('bifrost_save_credentials', {
+                scopeKey: p.scopeKey,
+                providerId: p.providerId,
+                isCustom: Boolean(p.isCustom),
+                baseUrl: urlIn.value.trim() || undefined,
+                apiMode: modeSel.value,
+                apiKey: keyIn.value.trim() || undefined,
+              });
+              applyDashboard(res?.dashboard);
+              showToast('已保存凭据', 'ok');
+            } catch (err) {
+              showToast(`保存失败：${err.message}`, 'err');
+            }
+          },
+          'bf-btn bf-btn-primary',
+        ),
+        btn('探测模型', async () => {
+          try {
+            showToast('正在探测 /models ...', 'info', 0);
+            const res = await callTool('bifrost_discover_models', {
+              scopeKey: p.scopeKey,
+              isCustom: Boolean(p.isCustom),
+              baseUrl: urlIn.value.trim() || undefined,
+              apiMode: modeSel.value,
+              apiKey: keyIn.value.trim() || undefined,
+              forceRefresh: true,
+            });
+            state.discoveredByScope[p.scopeKey] = res?.models || [];
+            showToast(`探测完成：发现 ${(res?.models || []).length} 个模型`, 'ok');
+            render();
+          } catch (err) {
+            showToast(`探测失败：${err.message}`, 'err');
+          }
+        }),
+      );
+      if (p.isCustom) {
+        actRow.append(
+          btn(
+            '删除节点',
+            () => {
+              requestConfirm(`确认删除自定义提供方「${p.displayName || p.scopeKey}」？`, async () => {
+                try {
+                  const res = await callTool('bifrost_delete_custom_provider', { scopeKey: p.scopeKey });
+                  state.expandedProvider = null;
+                  applyDashboard(res?.dashboard);
+                  showToast('已删除节点', 'ok');
+                } catch (err) {
+                  showToast(`删除失败：${err.message}`, 'err');
+                }
+              });
+            },
+            'bf-btn bf-btn-danger',
+          ),
+        );
+      }
+      card.append(actRow);
+
+      const discovered = state.discoveredByScope[p.scopeKey] || [];
+      if (discovered.length) {
+        const enabledIds = new Set(
+          (state.dashboard?.models || [])
+            .filter((m) => (m.scopeKey || m.provider) === p.scopeKey)
+            .map((m) => m.externalModelName),
+        );
+        const listEl = el('div', 'bf-model-disc-list');
+        for (const dm of discovered.slice(0, 120)) {
+          const item = el('div', 'bf-model-disc-item');
+          const id = dm.id || dm.modelId || dm.name;
+          item.append(el('span', '', dm.displayName ? `${dm.displayName} (${id})` : id));
+          const isOn = enabledIds.has(id);
+          item.append(
+            btn(
+              isOn ? '已启用' : '启用',
+              async () => {
+                try {
+                  const res = await callTool('bifrost_toggle_model', {
+                    scopeKey: p.scopeKey,
+                    modelId: id,
+                    enabled: !isOn,
+                    isCustom: Boolean(p.isCustom),
+                    displayName: dm.displayName,
+                    supportsThinking: dm.supportsThinking,
+                    supportsVision: dm.supportsVision,
+                    thinkingLevels: dm.thinkingLevels,
+                  });
+                  applyDashboard(res?.dashboard);
+                  showToast(isOn ? `已禁用 ${id}` : `已启用 ${id}`, 'ok');
+                } catch (err) {
+                  showToast(`操作失败：${err.message}`, 'err');
+                }
+              },
+              isOn ? 'bf-btn bf-btn-danger' : 'bf-btn bf-btn-primary',
+            ),
+          );
+          listEl.append(item);
+        }
+        card.append(listEl);
+      }
+    }
+    root.append(card);
+  }
+}
+
+function renderSubagents(root) {
+  const d = state.dashboard;
+  const STALE_PREFIX = '__stale__:';
+
+  const officialFamilies = (d?.nativeSubagentModels || []).filter(
+    (g) => g && g.familyKey && Array.isArray(g.levels) && g.levels.length > 0,
+  );
+  const customFamilyMap = new Map();
+  const seen = new Set();
+  for (const m of d?.models || []) {
+    if (!m?.name || m.enabled === false || seen.has(m.name)) continue;
+    seen.add(m.name);
+    const rawDisplay = String(m.displayName || m.name).trim();
+    const match = LEVEL_SUFFIX_RE.exec(rawDisplay);
+    const familyLabel = String(m.baseDisplayName || (match ? match[1] : rawDisplay)).trim() || m.name;
+    const familyKey = `custom:${familyLabel}`;
+    const rawLevel = String(m.thinkingLevelVariant || m.reasoningEffort || (match ? match[2] : '') || '')
+      .trim()
+      .toLowerCase();
+    const levelKey = LEVEL_ORDER.includes(rawLevel) ? rawLevel : 'default';
+    if (!customFamilyMap.has(familyKey)) {
+      customFamilyMap.set(familyKey, { familyKey, familyLabel, levels: [] });
+    }
+    customFamilyMap.get(familyKey).levels.push({
+      value: m.name,
+      levelKey,
+      levelLabel: LEVEL_LABELS[levelKey] || '默认',
+    });
+  }
+  const customFamilies = [...customFamilyMap.values()].map((g) => ({
+    ...g,
+    levels: [...g.levels].sort((a, b) => LEVEL_ORDER.indexOf(a.levelKey) - LEVEL_ORDER.indexOf(b.levelKey)),
+  }));
+
+  const familyByKey = new Map();
+  const valueToFamily = new Map();
+  for (const g of [...officialFamilies, ...customFamilies]) {
+    familyByKey.set(g.familyKey, g);
+    for (const lv of g.levels) valueToFamily.set(lv.value, { familyKey: g.familyKey, levelKey: lv.levelKey });
+  }
+
+  const card = el('div', 'bf-card');
+  const head = el('div', 'bf-card-head');
+  head.append(el('span', 'bf-card-title', '子代理按档位路由'));
+  const statusEl = el('span', 'bf-pill', '加载中');
+  head.append(statusEl);
+  card.append(head);
+  card.append(
+    el(
+      'p',
+      'bf-muted',
+      '为每个内置档位独立指定官方模型或自定义模型及思考档位；保存后对新派发的子代理立即生效。',
+    ),
+  );
+
+  const savedTiers = d?.subagentRouting?.tiers || {};
+  const rowHandles = [];
+  let isBusy = false;
+
+  const updateStatusBadge = (tiers) => {
+    const n = TIER_DEFS.filter((t) => Boolean(tiers?.[t.key]?.model)).length;
+    statusEl.textContent = n > 0 ? `已启用 ${n} 项接管` : '全部跟随原生';
+    statusEl.className = `bf-pill ${n > 0 ? 'ok' : ''}`;
+  };
+  updateStatusBadge(savedTiers);
+
+  const persist = async () => {
+    const seq = ++state.subagentSaveSeq;
+    const tiersPayload = {};
+    for (const h of rowHandles) tiersPayload[h.key] = h.getRule();
+    isBusy = true;
+    for (const h of rowHandles) h.syncDisabled();
+    statusEl.textContent = '保存中...';
+    try {
+      const res = await callTool('bifrost_save_subagent_routing', { tiers: tiersPayload });
+      if (seq !== state.subagentSaveSeq) return;
+      if (res?.dashboard) state.dashboard = res.dashboard;
+      updateStatusBadge(res?.subagentRouting?.tiers || tiersPayload);
+      showToast('已保存子代理四档路由', 'ok');
+    } catch (err) {
+      if (seq !== state.subagentSaveSeq) return;
+      showToast(`保存失败：${err.message}`, 'err');
+      await refreshDashboard();
+    } finally {
+      if (seq === state.subagentSaveSeq) {
+        isBusy = false;
+        for (const h of rowHandles) h.syncDisabled();
+      }
+    }
+  };
+
+  for (const def of TIER_DEFS) {
+    const cur = savedTiers[def.key] || { model: '', exemptBrowser: true };
+    const row = el('div', 'bf-tier-row');
+    const lblWrap = el('div', 'bf-tier-label');
+    lblWrap.append(el('span', 'bf-tier-name', def.label), el('span', 'bf-tier-key', def.key));
+
+    const famSel = el('select', 'bf-select bf-grow');
+    const defOpt = el('option', '', '跟随 Antigravity 原生');
+    defOpt.value = '';
+    famSel.append(defOpt);
+    if (officialFamilies.length) {
+      const og = el('optgroup');
+      og.label = '官方模型';
+      for (const g of officialFamilies) {
+        const opt = el('option', '', g.familyLabel);
+        opt.value = g.familyKey;
+        og.append(opt);
+      }
+      famSel.append(og);
+    }
+    if (customFamilies.length) {
+      const cg = el('optgroup');
+      cg.label = '自定义模型';
+      for (const g of customFamilies) {
+        const opt = el('option', '', g.familyLabel);
+        opt.value = g.familyKey;
+        cg.append(opt);
+      }
+      famSel.append(cg);
+    }
+    if (cur.model && !valueToFamily.has(cur.model)) {
+      const stOpt = el('option', '', `${cur.model}（当前未启用，自动回退原生）`);
+      stOpt.value = `${STALE_PREFIX}${cur.model}`;
+      famSel.append(stOpt);
+    }
+
+    const lvSel = el('select', 'bf-select');
+    lvSel.style.minWidth = '96px';
+
+    const brLabel = el('label', 'bf-check');
+    const brChk = el('input');
+    brChk.type = 'checkbox';
+    brChk.checked = cur.exemptBrowser !== false;
+    brLabel.append(brChk, el('span', '', '浏览器保持原生'));
+
+    const handle = {
+      key: def.key,
+      syncDisabled() {
+        const fk = famSel.value;
+        const g = familyByKey.get(fk);
+        famSel.disabled = isBusy;
+        lvSel.disabled = isBusy || !g || g.levels.length <= 1;
+        brChk.disabled = isBusy || !fk;
+        brLabel.className = `bf-check ${brChk.disabled ? 'disabled' : ''}`;
+      },
+      populateLevels(fk, preferredLevel, exactVal) {
+        lvSel.replaceChildren();
+        const g = familyByKey.get(fk);
+        if (!g || !g.levels.length) {
+          const o = el('option', '', '默认');
+          o.value = '';
+          lvSel.append(o);
+          lvSel.value = '';
+          handle.syncDisabled();
+          return;
+        }
+        for (const lv of g.levels) {
+          const o = el('option', '', lv.levelLabel);
+          o.value = lv.value;
+          lvSel.append(o);
+        }
+        let target = exactVal ? g.levels.find((l) => l.value === exactVal) : null;
+        if (!target && preferredLevel) target = g.levels.find((l) => l.levelKey === preferredLevel);
+        if (!target) {
+          target = g.levels.find((l) => l.levelKey === 'medium') || g.levels.find((l) => l.levelKey === 'high') || g.levels[0];
+        }
+        lvSel.value = target.value;
+        handle.syncDisabled();
+      },
+      getRule() {
+        const fk = famSel.value;
+        const model = !fk ? '' : fk.startsWith(STALE_PREFIX) ? fk.slice(STALE_PREFIX.length) : lvSel.value || '';
+        return { model, exemptBrowser: brChk.checked };
+      },
+    };
+
+    const mapped = cur.model ? valueToFamily.get(cur.model) : null;
+    if (!cur.model) {
+      famSel.value = '';
+      handle.populateLevels('');
+    } else if (mapped) {
+      famSel.value = mapped.familyKey;
+      handle.populateLevels(mapped.familyKey, mapped.levelKey, cur.model);
+    } else {
+      famSel.value = `${STALE_PREFIX}${cur.model}`;
+      handle.populateLevels('');
+    }
+
+    famSel.addEventListener('change', () => {
+      const prevLv = valueToFamily.get(lvSel.value)?.levelKey;
+      handle.populateLevels(famSel.value, prevLv);
+      handle.syncDisabled();
+      void persist();
+    });
+    lvSel.addEventListener('change', () => void persist());
+    brChk.addEventListener('change', () => void persist());
+
+    row.append(lblWrap, famSel, lvSel, brLabel);
+    card.append(row);
+    rowHandles.push(handle);
+  }
+
+  card.append(
+    el(
+      'p',
+      'bf-muted',
+      '提示：浏览器子代理需要识别网页截图，接管模型不支持看图时建议保持勾选；选择「跟随 Antigravity 原生」后，对应行的「浏览器保持原生」会自动禁用。',
+    ),
+  );
+  root.append(card);
+}
+
+function render() {
+  const main = document.getElementById('bf-main');
+  if (!main) return;
+  main.replaceChildren();
+  if (!state.dashboard) {
+    main.append(el('div', 'bf-loading', '正在加载 AGY Bifrost 数据...'));
+    return;
+  }
+  for (const tabBtn of document.querySelectorAll('.bf-tab')) {
+    tabBtn.classList.toggle('active', tabBtn.dataset.tab === state.activeTab);
+  }
+  if (state.activeTab === 'overview') renderOverview(main);
+  else if (state.activeTab === 'models') renderModels(main);
+  else if (state.activeTab === 'providers') renderProviders(main);
+  else if (state.activeTab === 'subagents') renderSubagents(main);
+}
+
+function bindStaticEvents() {
+  for (const tabBtn of document.querySelectorAll('.bf-tab')) {
+    tabBtn.addEventListener('click', () => {
+      state.activeTab = tabBtn.dataset.tab || 'overview';
+      render();
+    });
+  }
+  document.getElementById('bf-btn-refresh')?.addEventListener('click', () => void refreshDashboard());
+  document.getElementById('bf-btn-folder')?.addEventListener('click', async () => {
+    try {
+      await callTool('bifrost_open_config_folder');
+    } catch (err) {
+      showToast(`打开失败：${err.message}`, 'err');
+    }
+  });
+  document.getElementById('bf-confirm-cancel')?.addEventListener('click', hideConfirm);
+  document.getElementById('bf-confirm-ok')?.addEventListener('click', () => {
+    const fn = state.confirmAction;
+    hideConfirm();
+    if (fn) void fn();
+  });
+}
+
+// Register handlers BEFORE connect() so no notification is missed.
+app.ontoolresult = (result) => {
+  if (result?.structuredContent) applyDashboard(result.structuredContent);
+};
+app.onhostcontextchanged = (ctx) => {
+  if (ctx?.theme) applyDocumentTheme(ctx.theme);
+  if (ctx?.styles?.variables) applyHostStyleVariables(ctx.styles.variables);
+};
+
+async function boot() {
+  bindStaticEvents();
+  await app.connect();
+  const ctx = app.getHostContext();
+  if (ctx?.theme) applyDocumentTheme(ctx.theme);
+  if (ctx?.styles?.variables) applyHostStyleVariables(ctx.styles.variables);
+  if (!state.dashboard) {
+    await refreshDashboard();
+  }
+}
+
+void boot();
