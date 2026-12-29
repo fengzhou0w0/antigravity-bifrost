@@ -4,6 +4,7 @@
  * and never exposes raw API keys to the renderer process.
  */
 import { type HermesApiMode, type ThinkingLevelKey } from './providerRegistry';
+import { type HermesSubagentRoutingConfig } from './configLoader';
 import type { NativeModelRole } from '../proxy/modelCatalog';
 import { type DiscoveredModel } from './modelDiscovery';
 import { type EffortRoutePreview } from './reasoningPolicy';
@@ -102,6 +103,8 @@ export interface UpdateModelThinkingInput {
     nativeRoles?: NativeModelRole[];
 }
 export declare function updateModelConfig(dataDirectory: string, input: UpdateModelThinkingInput): ProviderUiState | undefined;
+export declare function getSubagentRoutingConfig(dataDirectory: string): HermesSubagentRoutingConfig;
+export declare function saveSubagentRoutingConfig(dataDirectory: string, input: Partial<HermesSubagentRoutingConfig>): HermesSubagentRoutingConfig;
 export declare function getYamlAndEnvSummary(dataDirectory: string): {
     yamlPath: string;
     envPath: string;
@@ -109,5 +112,10 @@ export declare function getYamlAndEnvSummary(dataDirectory: string): {
     envExists: boolean;
     warnings: string[];
     models: import("./configLoader").RedactedHermesModel[];
+    subagentRouting: {
+        defaultModel: string;
+        overrideTiers: boolean;
+        exemptBrowser: boolean;
+    };
 };
 //# sourceMappingURL=configWriter.d.ts.map

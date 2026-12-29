@@ -14,12 +14,23 @@ export class SubagentRoutingError extends Error {
   }
 }
 
+export interface SubagentRoutingPolicy {
+  /** Configured custom model selector to use when policy applies. */
+  defaultModel?: string;
+  /** When true, also reroute built-in tiers (`flash` / `flash_lite` / `pro`). */
+  overrideTiers?: boolean;
+  /** When true, leave `browser` subagents on native vision models. */
+  exemptBrowser?: boolean;
+}
+
 export interface SubagentRoutingContext {
   readonly scope: string;
   readonly stable: boolean;
   readonly requestId: string;
   /** Set to the actual configured provider attempt before emitting its output. */
   modelName?: string;
+  /** Optional global subagent routing policy from `hermes_models.yaml`. */
+  policy?: SubagentRoutingPolicy;
 }
 
 interface SpawnIntent {
@@ -522,6 +533,10 @@ export class SubagentRoutingBridge {
   private rewriteCall(call: JsonObject, context: SubagentRoutingContext, resolve: SubagentModelResolver): void {
     const entries = subagents(call);
     if (!entries) return;
+    const rawPolicyModel = typeof context.policy?.defaultModel === 'string' ? context.policy.defaultModel.trim() : '';
+    const policyModelName = rawPolicyModel ? resolve(rawPolicyModel) : undefined;
+    const overrideTiers = context.policy?.overrideTiers !== false;
+    const exemptBrowser = context.policy?.exemptBrowser !== false;
     const intents: SpawnIntent[] = entries.map((entry) => {
       if (!entry) return {};
       const rawModel = entry.Model ?? entry.model;
@@ -531,14 +546,36 @@ export class SubagentRoutingBridge {
           400,
         );
       const selector = typeof rawModel === 'string' ? rawModel.trim() : '';
-      const inherited = (!selector || selector === 'inherit') && context.modelName;
-      if (!inherited && (!selector || TIERS.has(selector))) return {};
+      const rawTypeName = entry.TypeName ?? entry.type_name ?? entry.typeName;
+      const typeName = typeof rawTypeName === 'string' ? rawTypeName.trim().toLowerCase() : '';
+      const isBrowserExempt = exemptBrowser && typeName === 'browser';
       const rawPrompt = entry.Prompt ?? entry.prompt;
+      const canPolicyRoute = Boolean(policyModelName && !isBrowserExempt && typeof rawPrompt === 'string');
+
+      if (!selector || selector === 'inherit') {
+        if (canPolicyRoute && policyModelName) {
+          return { selector: rawModel as string | undefined, modelName: policyModelName };
+        }
+        const inherited = context.modelName;
+        if (!inherited) return {};
+        if (typeof rawPrompt !== 'string')
+          throw new SubagentRoutingError('Custom-model subagents require a text Prompt for safe routing.', 400);
+        return {
+          selector: rawModel as string | undefined,
+          modelName: this.requireBoundModel(inherited, resolve),
+        };
+      }
+      if (TIERS.has(selector)) {
+        if (overrideTiers && canPolicyRoute && policyModelName) {
+          return { selector: rawModel as string | undefined, modelName: policyModelName };
+        }
+        return {};
+      }
       if (typeof rawPrompt !== 'string')
         throw new SubagentRoutingError('Custom-model subagents require a text Prompt for safe routing.', 400);
       return {
         selector: rawModel as string | undefined,
-        modelName: inherited ? this.requireBoundModel(inherited, resolve) : this.requireModel(selector, resolve),
+        modelName: this.requireModel(selector, resolve),
       };
     });
     if (intents.filter((intent) => intent.modelName).length > Math.min(128, this.maxEntries))

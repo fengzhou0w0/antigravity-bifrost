@@ -30,6 +30,15 @@ export interface RedactedHermesModel {
     nativeRoles?: NativeModelRole[];
     source: 'model' | 'providers' | 'custom_providers';
 }
+export interface HermesSubagentRoutingConfig {
+    /** Configured custom model name (e.g. `models/hermes/...`) or empty string to follow Antigravity native behavior. */
+    defaultModel: string;
+    /** When true, also reroute built-in tiers (`flash` / `flash_lite` / `pro`) to `defaultModel`. */
+    overrideTiers: boolean;
+    /** When true, leave `browser` subagents on native vision models. */
+    exemptBrowser: boolean;
+}
+export declare const DEFAULT_SUBAGENT_ROUTING_CONFIG: HermesSubagentRoutingConfig;
 export interface HermesConfigSnapshot {
     dataDirectory: string;
     yamlPath: string;
@@ -39,6 +48,7 @@ export interface HermesConfigSnapshot {
     models: CustomModel[];
     redactedModels: RedactedHermesModel[];
     warnings: string[];
+    subagentRouting?: HermesSubagentRoutingConfig;
 }
 /** Diagnostic counters for verifying `loadHermesModels` cache effectiveness. */
 export declare function getHermesConfigCacheStats(): {

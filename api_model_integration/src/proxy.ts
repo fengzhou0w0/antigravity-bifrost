@@ -406,7 +406,22 @@ export function getHermesConfigSnapshot(dataDirectory = getDataDirectory()): Her
   return loadHermesModels(dataDirectory);
 }
 
-export function loadCustomModels(): CustomModel[] {
+export function loadSubagentRoutingPolicy() {
+  try {
+    const snapshot = loadHermesModels(getDataDirectory());
+    const sr = snapshot.subagentRouting;
+    if (!sr || !sr.defaultModel?.trim()) return undefined;
+    return {
+      defaultModel: sr.defaultModel.trim(),
+      overrideTiers: sr.overrideTiers !== false,
+      exemptBrowser: sr.exemptBrowser !== false,
+    };
+  } catch {
+    return undefined;
+  }
+}
+
+function loadCustomModels(): CustomModel[] {
   try {
     const snapshot = loadHermesModels(getDataDirectory());
     for (const warning of snapshot.warnings) {
@@ -1773,6 +1788,8 @@ function handleRequest(req: http.IncomingMessage, res: http.ServerResponse): voi
             actualGeminiBody,
             (selector) => resolveConfiguredSubagentModel(customModels, selector)?.name,
           );
+          const subagentPolicy = loadSubagentRoutingPolicy();
+          if (subagentPolicy) prepared.context.policy = subagentPolicy;
           const matchedCustomModel = prepared.modelName
             ? resolveConfiguredSubagentModel(customModels, prepared.modelName)
             : matchCustomModel(customModels, modelName, modelId);
@@ -1855,6 +1872,8 @@ function handleRequest(req: http.IncomingMessage, res: http.ServerResponse): voi
           geminiBody,
           (selector) => resolveConfiguredSubagentModel(customModels, selector)?.name,
         );
+        const subagentPolicy = loadSubagentRoutingPolicy();
+        if (subagentPolicy) prepared.context.policy = subagentPolicy;
         const matchedCustomModel = prepared.modelName
           ? resolveConfiguredSubagentModel(customModels, prepared.modelName)
           : matchCustomModel(customModels, matchedModelName);

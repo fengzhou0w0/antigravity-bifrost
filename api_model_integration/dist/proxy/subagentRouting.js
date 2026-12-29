@@ -496,6 +496,10 @@ class SubagentRoutingBridge {
         const entries = subagents(call);
         if (!entries)
             return;
+        const rawPolicyModel = typeof context.policy?.defaultModel === 'string' ? context.policy.defaultModel.trim() : '';
+        const policyModelName = rawPolicyModel ? resolve(rawPolicyModel) : undefined;
+        const overrideTiers = context.policy?.overrideTiers !== false;
+        const exemptBrowser = context.policy?.exemptBrowser !== false;
         const intents = entries.map((entry) => {
             if (!entry)
                 return {};
@@ -503,15 +507,36 @@ class SubagentRoutingBridge {
             if (rawModel !== undefined && typeof rawModel !== 'string')
                 throw new SubagentRoutingError('A subagent Model must be a built-in tier or an exact configured model name.', 400);
             const selector = typeof rawModel === 'string' ? rawModel.trim() : '';
-            const inherited = (!selector || selector === 'inherit') && context.modelName;
-            if (!inherited && (!selector || TIERS.has(selector)))
-                return {};
+            const rawTypeName = entry.TypeName ?? entry.type_name ?? entry.typeName;
+            const typeName = typeof rawTypeName === 'string' ? rawTypeName.trim().toLowerCase() : '';
+            const isBrowserExempt = exemptBrowser && typeName === 'browser';
             const rawPrompt = entry.Prompt ?? entry.prompt;
+            const canPolicyRoute = Boolean(policyModelName && !isBrowserExempt && typeof rawPrompt === 'string');
+            if (!selector || selector === 'inherit') {
+                if (canPolicyRoute && policyModelName) {
+                    return { selector: rawModel, modelName: policyModelName };
+                }
+                const inherited = context.modelName;
+                if (!inherited)
+                    return {};
+                if (typeof rawPrompt !== 'string')
+                    throw new SubagentRoutingError('Custom-model subagents require a text Prompt for safe routing.', 400);
+                return {
+                    selector: rawModel,
+                    modelName: this.requireBoundModel(inherited, resolve),
+                };
+            }
+            if (TIERS.has(selector)) {
+                if (overrideTiers && canPolicyRoute && policyModelName) {
+                    return { selector: rawModel, modelName: policyModelName };
+                }
+                return {};
+            }
             if (typeof rawPrompt !== 'string')
                 throw new SubagentRoutingError('Custom-model subagents require a text Prompt for safe routing.', 400);
             return {
                 selector: rawModel,
-                modelName: inherited ? this.requireBoundModel(inherited, resolve) : this.requireModel(selector, resolve),
+                modelName: this.requireModel(selector, resolve),
             };
         });
         if (intents.filter((intent) => intent.modelName).length > Math.min(128, this.maxEntries))

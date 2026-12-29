@@ -64,7 +64,11 @@ import { type HermesConfigSnapshot } from './hermes/configLoader';
 export declare function setLanguageServerPortResolver(resolve: () => number | undefined): void;
 export declare function getDataDirectory(): string;
 export declare function getHermesConfigSnapshot(dataDirectory?: string): HermesConfigSnapshot;
-export declare function loadCustomModels(): CustomModel[];
+export declare function loadSubagentRoutingPolicy(): {
+    defaultModel: string;
+    overrideTiers: boolean;
+    exemptBrowser: boolean;
+};
 export type CloudCodeSignatureErrorKind = 'gemini' | 'anthropic' | null;
 export interface AnthropicThinkingRewriteOptions {
     scope?: 'completed_only' | 'all';

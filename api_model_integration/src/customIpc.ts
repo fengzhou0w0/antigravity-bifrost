@@ -7,11 +7,13 @@ import { allocateModelIdentities, NATIVE_MODEL_CAPACITY } from './modelIdentity'
 import { loadHermesModels, type HermesConfigSnapshot } from './hermes/configLoader';
 import {
   deleteCustomProvider,
+  getSubagentRoutingConfig,
   listProviderStates,
   maskSecret,
   resolveProviderSecretForDiscovery,
   saveCustomProvider,
   saveProviderCredentials,
+  saveSubagentRoutingConfig,
   toggleProviderModel,
   updateModelConfig,
   type SaveCredentialsInput,
@@ -1045,6 +1047,7 @@ function buildStatusResponse(dataDirectory: string) {
     models: payload.enrichedModels,
     warnings: payload.warnings,
     slotUsage: payload.slotUsage,
+    subagentRouting: getSubagentRoutingConfig(dataDirectory),
   };
 }
 
@@ -1220,6 +1223,32 @@ export function registerCustomModelHandlers(): void {
         providers: listProviderStates(dataDir),
         status,
         liveRefresh,
+      };
+    } catch (error) {
+      return { success: false, error: error instanceof Error ? error.message : String(error) };
+    }
+  });
+
+  ipcMain.handle('hermes:get-subagent-routing', async () => {
+    try {
+      return { success: true, subagentRouting: getSubagentRoutingConfig(dataDir) };
+    } catch (error) {
+      return { success: false, error: error instanceof Error ? error.message : String(error) };
+    }
+  });
+
+  ipcMain.handle('hermes:save-subagent-routing', async (_event, rawInput: unknown) => {
+    try {
+      const record = asRecord(rawInput);
+      const subagentRouting = saveSubagentRoutingConfig(dataDir, {
+        defaultModel: typeof record.defaultModel === 'string' ? record.defaultModel : undefined,
+        overrideTiers: typeof record.overrideTiers === 'boolean' ? record.overrideTiers : undefined,
+        exemptBrowser: typeof record.exemptBrowser === 'boolean' ? record.exemptBrowser : undefined,
+      });
+      return {
+        success: true,
+        subagentRouting,
+        status: buildStatusResponse(dataDir),
       };
     } catch (error) {
       return { success: false, error: error instanceof Error ? error.message : String(error) };

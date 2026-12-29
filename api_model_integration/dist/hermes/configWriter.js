@@ -48,6 +48,8 @@ exports.saveCustomProvider = saveCustomProvider;
 exports.deleteCustomProvider = deleteCustomProvider;
 exports.toggleProviderModel = toggleProviderModel;
 exports.updateModelConfig = updateModelConfig;
+exports.getSubagentRoutingConfig = getSubagentRoutingConfig;
+exports.saveSubagentRoutingConfig = saveSubagentRoutingConfig;
 exports.getYamlAndEnvSummary = getYamlAndEnvSummary;
 const fs = __importStar(require("node:fs"));
 const path = __importStar(require("node:path"));
@@ -1177,6 +1179,34 @@ function updateModelConfig(dataDirectory, input) {
     writeYamlDoc(yamlPath, doc, header);
     return listProviderStates(dataDirectory).find((p) => p.scopeKey === scopeKey && p.isCustom === resolvedIsCustom);
 }
+function getSubagentRoutingConfig(dataDirectory) {
+    const snap = (0, configLoader_1.loadHermesModels)(dataDirectory);
+    return snap.subagentRouting ? { ...snap.subagentRouting } : { ...configLoader_1.DEFAULT_SUBAGENT_ROUTING_CONFIG };
+}
+function saveSubagentRoutingConfig(dataDirectory, input) {
+    const { yamlPath, doc, header } = resolveWritableYamlPath(dataDirectory);
+    const current = getSubagentRoutingConfig(dataDirectory);
+    const next = {
+        defaultModel: typeof input.defaultModel === 'string' ? input.defaultModel.trim() : current.defaultModel,
+        overrideTiers: typeof input.overrideTiers === 'boolean' ? input.overrideTiers : current.overrideTiers,
+        exemptBrowser: typeof input.exemptBrowser === 'boolean' ? input.exemptBrowser : current.exemptBrowser,
+    };
+    if (!next.defaultModel &&
+        next.overrideTiers === configLoader_1.DEFAULT_SUBAGENT_ROUTING_CONFIG.overrideTiers &&
+        next.exemptBrowser === configLoader_1.DEFAULT_SUBAGENT_ROUTING_CONFIG.exemptBrowser) {
+        delete doc.subagent_routing;
+    }
+    else {
+        doc.subagent_routing = {
+            default_model: next.defaultModel,
+            override_tiers: next.overrideTiers,
+            exempt_browser: next.exemptBrowser,
+        };
+    }
+    writeYamlDoc(yamlPath, doc, header);
+    (0, configLoader_1.invalidateHermesModelsCache)(dataDirectory);
+    return next;
+}
 function getYamlAndEnvSummary(dataDirectory) {
     const snap = (0, configLoader_1.loadHermesModels)(dataDirectory);
     return {
@@ -1186,6 +1216,7 @@ function getYamlAndEnvSummary(dataDirectory) {
         envExists: snap.envExists,
         warnings: snap.warnings,
         models: snap.redactedModels,
+        subagentRouting: snap.subagentRouting ? { ...snap.subagentRouting } : { ...configLoader_1.DEFAULT_SUBAGENT_ROUTING_CONFIG },
     };
 }
 //# sourceMappingURL=configWriter.js.map

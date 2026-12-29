@@ -46,7 +46,7 @@ exports.markLocalCatalogFastRefresh = markLocalCatalogFastRefresh;
 exports.setLanguageServerPortResolver = setLanguageServerPortResolver;
 exports.getDataDirectory = getDataDirectory;
 exports.getHermesConfigSnapshot = getHermesConfigSnapshot;
-exports.loadCustomModels = loadCustomModels;
+exports.loadSubagentRoutingPolicy = loadSubagentRoutingPolicy;
 exports.classifyCloudCodeSignatureError = classifyCloudCodeSignatureError;
 exports.rewriteAnthropicThinkingSignatures = rewriteAnthropicThinkingSignatures;
 exports.ensureCloudCodeFunctionCallSignatures = ensureCloudCodeFunctionCallSignatures;
@@ -321,6 +321,22 @@ function getAdvertisedModelCapabilities(model) {
 // ─── Model Loading (Hermes YAML + .env) ───────────────────────────────────
 function getHermesConfigSnapshot(dataDirectory = getDataDirectory()) {
     return (0, configLoader_1.loadHermesModels)(dataDirectory);
+}
+function loadSubagentRoutingPolicy() {
+    try {
+        const snapshot = (0, configLoader_1.loadHermesModels)(getDataDirectory());
+        const sr = snapshot.subagentRouting;
+        if (!sr || !sr.defaultModel?.trim())
+            return undefined;
+        return {
+            defaultModel: sr.defaultModel.trim(),
+            overrideTiers: sr.overrideTiers !== false,
+            exemptBrowser: sr.exemptBrowser !== false,
+        };
+    }
+    catch {
+        return undefined;
+    }
 }
 function loadCustomModels() {
     try {
@@ -1541,6 +1557,9 @@ function handleRequest(req, res) {
                     if (!actualGeminiBody.labels && reqJson.labels && typeof reqJson.labels === 'object')
                         actualGeminiBody.labels = reqJson.labels;
                     const prepared = subagentRouting_1.subagentRouting.prepareRequest(actualGeminiBody, (selector) => (0, subagentModels_1.resolveConfiguredSubagentModel)(customModels, selector)?.name);
+                    const subagentPolicy = loadSubagentRoutingPolicy();
+                    if (subagentPolicy)
+                        prepared.context.policy = subagentPolicy;
                     const matchedCustomModel = prepared.modelName
                         ? (0, subagentModels_1.resolveConfiguredSubagentModel)(customModels, prepared.modelName)
                         : matchCustomModel(customModels, modelName, modelId);
@@ -1601,6 +1620,9 @@ function handleRequest(req, res) {
             try {
                 const geminiBody = JSON.parse(bodyStr);
                 const prepared = subagentRouting_1.subagentRouting.prepareRequest(geminiBody, (selector) => (0, subagentModels_1.resolveConfiguredSubagentModel)(customModels, selector)?.name);
+                const subagentPolicy = loadSubagentRoutingPolicy();
+                if (subagentPolicy)
+                    prepared.context.policy = subagentPolicy;
                 const matchedCustomModel = prepared.modelName
                     ? (0, subagentModels_1.resolveConfiguredSubagentModel)(customModels, prepared.modelName)
                     : matchCustomModel(customModels, matchedModelName);

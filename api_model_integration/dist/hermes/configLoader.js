@@ -38,6 +38,7 @@ var __importStar = (this && this.__importStar) || (function () {
     };
 })();
 Object.defineProperty(exports, "__esModule", { value: true });
+exports.DEFAULT_SUBAGENT_ROUTING_CONFIG = void 0;
 exports.getHermesConfigCacheStats = getHermesConfigCacheStats;
 exports.invalidateHermesModelsCache = invalidateHermesModelsCache;
 exports.stripTrailingThinkingSuffix = stripTrailingThinkingSuffix;
@@ -53,6 +54,28 @@ const geminiNativeAdapter_1 = require("./geminiNativeAdapter");
 const anthropicAdapter_1 = require("./anthropicAdapter");
 const modelDiscovery_1 = require("./modelDiscovery");
 const reasoningPolicy_1 = require("./reasoningPolicy");
+exports.DEFAULT_SUBAGENT_ROUTING_CONFIG = {
+    defaultModel: '',
+    overrideTiers: true,
+    exemptBrowser: true,
+};
+function parseSubagentRoutingConfig(raw) {
+    const section = asRecord(raw);
+    if (!section)
+        return { ...exports.DEFAULT_SUBAGENT_ROUTING_CONFIG };
+    const defaultModel = asString(section.default_model ?? section.defaultModel);
+    const overrideTiers = typeof section.override_tiers === 'boolean'
+        ? section.override_tiers
+        : typeof section.overrideTiers === 'boolean'
+            ? section.overrideTiers
+            : exports.DEFAULT_SUBAGENT_ROUTING_CONFIG.overrideTiers;
+    const exemptBrowser = typeof section.exempt_browser === 'boolean'
+        ? section.exempt_browser
+        : typeof section.exemptBrowser === 'boolean'
+            ? section.exemptBrowser
+            : exports.DEFAULT_SUBAGENT_ROUTING_CONFIG.exemptBrowser;
+    return { defaultModel, overrideTiers, exemptBrowser };
+}
 function asRecord(value) {
     return value && typeof value === 'object' && !Array.isArray(value) ? value : undefined;
 }
@@ -689,6 +712,7 @@ function loadHermesModels(dataDirectory) {
             models,
             redactedModels,
             warnings,
+            subagentRouting: { ...exports.DEFAULT_SUBAGENT_ROUTING_CONFIG },
         });
     }
     let doc;
@@ -699,7 +723,17 @@ function loadHermesModels(dataDirectory) {
     catch (error) {
         transientReadError = true;
         warnings.push(`解析 ${path.basename(yamlPath)} 失败: ${error.message}`);
-        return { dataDirectory, yamlPath, envPath, yamlExists, envExists, models, redactedModels, warnings };
+        return {
+            dataDirectory,
+            yamlPath,
+            envPath,
+            yamlExists,
+            envExists,
+            models,
+            redactedModels,
+            warnings,
+            subagentRouting: { ...exports.DEFAULT_SUBAGENT_ROUTING_CONFIG },
+        };
     }
     const seenNames = new Set();
     // 1. Optional primary `model:` section (matching Hermes `model: default / provider / base_url / api_mode`)
@@ -740,6 +774,17 @@ function loadHermesModels(dataDirectory) {
             expandProviderBlock(dataDirectory, scopeKey, entry, 'custom_providers', dotEnv, warnings, models, redactedModels, seenNames, touchedProcessEnv);
         });
     }
-    return cacheAndReturn({ dataDirectory, yamlPath, envPath, yamlExists, envExists, models, redactedModels, warnings });
+    const subagentRouting = parseSubagentRoutingConfig(doc.subagent_routing);
+    return cacheAndReturn({
+        dataDirectory,
+        yamlPath,
+        envPath,
+        yamlExists,
+        envExists,
+        models,
+        redactedModels,
+        warnings,
+        subagentRouting,
+    });
 }
 //# sourceMappingURL=configLoader.js.map

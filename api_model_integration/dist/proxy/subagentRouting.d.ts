@@ -4,12 +4,22 @@ export declare class SubagentRoutingError extends Error {
     readonly status: number;
     constructor(message: string, status?: number);
 }
+export interface SubagentRoutingPolicy {
+    /** Configured custom model selector to use when policy applies. */
+    defaultModel?: string;
+    /** When true, also reroute built-in tiers (`flash` / `flash_lite` / `pro`). */
+    overrideTiers?: boolean;
+    /** When true, leave `browser` subagents on native vision models. */
+    exemptBrowser?: boolean;
+}
 export interface SubagentRoutingContext {
     readonly scope: string;
     readonly stable: boolean;
     readonly requestId: string;
     /** Set to the actual configured provider attempt before emitting its output. */
     modelName?: string;
+    /** Optional global subagent routing policy from `hermes_models.yaml`. */
+    policy?: SubagentRoutingPolicy;
 }
 /**
  * Bridge the IDE's fixed subagent tiers at the common Gemini boundary. Provider

@@ -51,6 +51,12 @@ interface LiveRefreshUiResult {
   reason?: string;
 }
 
+interface SubagentRoutingUiConfig {
+  defaultModel: string;
+  overrideTiers: boolean;
+  exemptBrowser: boolean;
+}
+
 interface HermesStatusResult {
   success: boolean;
   error?: string;
@@ -62,6 +68,7 @@ interface HermesStatusResult {
   warnings?: string[];
   slotUsage?: SlotUsageSummary;
   liveRefresh?: LiveRefreshUiResult;
+  subagentRouting?: SubagentRoutingUiConfig;
 }
 
 interface EffortRoutePreviewUi {
@@ -184,6 +191,10 @@ const hermesAPI = {
     ipcRenderer.invoke('hermes:toggle-model', payload),
   updateModelThinking: (payload: Record<string, unknown>): Promise<ProvidersResponse> =>
     ipcRenderer.invoke('hermes:update-model-thinking', payload),
+  saveSubagentRouting: (
+    payload: Partial<SubagentRoutingUiConfig>,
+  ): Promise<{ success: boolean; error?: string; subagentRouting?: SubagentRoutingUiConfig; status?: HermesStatusResult }> =>
+    ipcRenderer.invoke('hermes:save-subagent-routing', payload),
 };
 
 const MENDEL_POLLER_CAPTURE_SCRIPT = `(function () {
@@ -990,6 +1001,120 @@ window.addEventListener('DOMContentLoaded', () => {
     return [...groups.values()];
   }
 
+  function renderSubagentRoutingCard(container: HTMLElement, models: HermesModelSummary[]): void {
+    const cfg: SubagentRoutingUiConfig = lastStatus?.subagentRouting || {
+      defaultModel: '',
+      overrideTiers: true,
+      exemptBrowser: true,
+    };
+    const card = element('div', 'agy-card');
+    card.id = 'agy-subagent-routing-card';
+    card.style.marginBottom = '10px';
+
+    const title = element('div', 'agy-inline');
+    title.style.justifyContent = 'space-between';
+    title.append(element('strong', '', '子代理默认模型（Subagent 路由）'));
+    const saveHint = element('span', 'agy-muted', cfg.defaultModel ? '已启用接管' : '跟随原生');
+    saveHint.id = 'agy-subagent-status';
+    title.append(saveHint);
+    card.append(title);
+
+    const desc = element(
+      'p',
+      'agy-muted',
+      '默认影响所有新派发的子代理；目标模型失效或被禁用时自动回退原生，不影响正常使用。',
+    );
+    desc.style.margin = '4px 0 8px';
+    card.append(desc);
+
+    const selectRow = element('div', 'agy-inline');
+    selectRow.style.gap = '8px';
+    selectRow.style.marginBottom = '8px';
+    const select = element('select', 'agy-input');
+    select.id = 'agy-subagent-default-model';
+    select.style.flex = '1';
+    select.setAttribute('aria-label', '子代理默认模型');
+
+    const defaultOpt = element('option', '', '跟随 Antigravity 原生（不接管）');
+    defaultOpt.value = '';
+    select.append(defaultOpt);
+
+    const seenValues = new Set<string>(['']);
+    for (const m of models) {
+      if (!m?.name || seenValues.has(m.name)) continue;
+      seenValues.add(m.name);
+      const opt = element('option', '', m.displayName || m.name);
+      opt.value = m.name;
+      select.append(opt);
+    }
+    if (cfg.defaultModel && !seenValues.has(cfg.defaultModel)) {
+      const missingOpt = element('option', '', `${cfg.defaultModel}（当前未启用，自动回退原生）`);
+      missingOpt.value = cfg.defaultModel;
+      select.append(missingOpt);
+    }
+    select.value = cfg.defaultModel || '';
+    selectRow.append(select);
+    card.append(selectRow);
+
+    const checksRow = element('div', 'agy-inline');
+    checksRow.style.gap = '14px';
+    checksRow.style.flexWrap = 'wrap';
+
+    const overrideLabel = element('label', 'agy-inline agy-muted');
+    overrideLabel.style.gap = '6px';
+    overrideLabel.style.cursor = 'pointer';
+    const overrideCheck = element('input');
+    overrideCheck.type = 'checkbox';
+    overrideCheck.id = 'agy-subagent-override-tiers';
+    overrideCheck.checked = cfg.overrideTiers;
+    overrideLabel.append(overrideCheck, element('span', '', '同时接管内置档位（flash / flash_lite / pro）'));
+
+    const browserLabel = element('label', 'agy-inline agy-muted');
+    browserLabel.style.gap = '6px';
+    browserLabel.style.cursor = 'pointer';
+    const browserCheck = element('input');
+    browserCheck.type = 'checkbox';
+    browserCheck.id = 'agy-subagent-exempt-browser';
+    browserCheck.checked = cfg.exemptBrowser;
+    browserLabel.append(browserCheck, element('span', '', '豁免浏览器子代理（browser，推荐开启以保护看图任务）'));
+
+    checksRow.append(overrideLabel, browserLabel);
+    card.append(checksRow);
+
+    const persist = async () => {
+      const next: SubagentRoutingUiConfig = {
+        defaultModel: select.value,
+        overrideTiers: overrideCheck.checked,
+        exemptBrowser: browserCheck.checked,
+      };
+      saveHint.textContent = '保存中...';
+      saveHint.className = 'agy-muted';
+      try {
+        const res = await hermesAPI.saveSubagentRouting(next);
+        if (res?.success && res.subagentRouting) {
+          if (lastStatus) lastStatus.subagentRouting = res.subagentRouting;
+          if (res.status) lastStatus = res.status;
+          saveHint.textContent = res.subagentRouting.defaultModel
+            ? '已保存，新派发的子代理立即生效'
+            : '已保存（跟随原生）';
+          saveHint.className = 'agy-muted';
+        } else {
+          saveHint.textContent = `保存失败：${res?.error || '未知错误'}`;
+          saveHint.className = 'agy-error';
+        }
+      } catch (err) {
+        saveHint.textContent = `保存失败：${err instanceof Error ? err.message : String(err)}`;
+        saveHint.className = 'agy-error';
+      }
+    };
+
+    select.addEventListener('change', () => void persist());
+    overrideCheck.addEventListener('change', () => void persist());
+    browserCheck.addEventListener('change', () => void persist());
+
+    container.append(card);
+  }
+
   function renderModelsTab(container: HTMLElement, statusEl: HTMLElement | null): void {
     container.replaceChildren();
     const res = lastStatus;
@@ -1011,6 +1136,8 @@ window.addEventListener('DOMContentLoaded', () => {
       );
       return;
     }
+
+    renderSubagentRoutingCard(container, models);
 
     if (providersSupported) {
       const searchBar = element('div', 'agy-inline');

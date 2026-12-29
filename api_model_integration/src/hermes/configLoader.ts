@@ -63,6 +63,21 @@ export interface RedactedHermesModel {
   source: 'model' | 'providers' | 'custom_providers';
 }
 
+export interface HermesSubagentRoutingConfig {
+  /** Configured custom model name (e.g. `models/hermes/...`) or empty string to follow Antigravity native behavior. */
+  defaultModel: string;
+  /** When true, also reroute built-in tiers (`flash` / `flash_lite` / `pro`) to `defaultModel`. */
+  overrideTiers: boolean;
+  /** When true, leave `browser` subagents on native vision models. */
+  exemptBrowser: boolean;
+}
+
+export const DEFAULT_SUBAGENT_ROUTING_CONFIG: HermesSubagentRoutingConfig = {
+  defaultModel: '',
+  overrideTiers: true,
+  exemptBrowser: true,
+};
+
 export interface HermesConfigSnapshot {
   dataDirectory: string;
   yamlPath: string;
@@ -72,6 +87,26 @@ export interface HermesConfigSnapshot {
   models: CustomModel[];
   redactedModels: RedactedHermesModel[];
   warnings: string[];
+  subagentRouting?: HermesSubagentRoutingConfig;
+}
+
+function parseSubagentRoutingConfig(raw: unknown): HermesSubagentRoutingConfig {
+  const section = asRecord(raw);
+  if (!section) return { ...DEFAULT_SUBAGENT_ROUTING_CONFIG };
+  const defaultModel = asString(section.default_model ?? section.defaultModel);
+  const overrideTiers =
+    typeof section.override_tiers === 'boolean'
+      ? section.override_tiers
+      : typeof section.overrideTiers === 'boolean'
+        ? section.overrideTiers
+        : DEFAULT_SUBAGENT_ROUTING_CONFIG.overrideTiers;
+  const exemptBrowser =
+    typeof section.exempt_browser === 'boolean'
+      ? section.exempt_browser
+      : typeof section.exemptBrowser === 'boolean'
+        ? section.exemptBrowser
+        : DEFAULT_SUBAGENT_ROUTING_CONFIG.exemptBrowser;
+  return { defaultModel, overrideTiers, exemptBrowser };
 }
 
 function asRecord(value: unknown): Record<string, unknown> | undefined {
@@ -830,6 +865,7 @@ export function loadHermesModels(dataDirectory: string): HermesConfigSnapshot {
       models,
       redactedModels,
       warnings,
+      subagentRouting: { ...DEFAULT_SUBAGENT_ROUTING_CONFIG },
     });
   }
 
@@ -840,7 +876,17 @@ export function loadHermesModels(dataDirectory: string): HermesConfigSnapshot {
   } catch (error) {
     transientReadError = true;
     warnings.push(`解析 ${path.basename(yamlPath)} 失败: ${(error as Error).message}`);
-    return { dataDirectory, yamlPath, envPath, yamlExists, envExists, models, redactedModels, warnings };
+    return {
+      dataDirectory,
+      yamlPath,
+      envPath,
+      yamlExists,
+      envExists,
+      models,
+      redactedModels,
+      warnings,
+      subagentRouting: { ...DEFAULT_SUBAGENT_ROUTING_CONFIG },
+    };
   }
 
   const seenNames = new Set<string>();
@@ -917,5 +963,16 @@ export function loadHermesModels(dataDirectory: string): HermesConfigSnapshot {
     });
   }
 
-  return cacheAndReturn({ dataDirectory, yamlPath, envPath, yamlExists, envExists, models, redactedModels, warnings });
+  const subagentRouting = parseSubagentRoutingConfig(doc.subagent_routing);
+  return cacheAndReturn({
+    dataDirectory,
+    yamlPath,
+    envPath,
+    yamlExists,
+    envExists,
+    models,
+    redactedModels,
+    warnings,
+    subagentRouting,
+  });
 }
