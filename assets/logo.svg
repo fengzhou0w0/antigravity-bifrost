@@ -4,6 +4,12 @@
       <stop offset="0%" stop-color="#111827"/>
       <stop offset="100%" stop-color="#0f172a"/>
     </linearGradient>
+    <linearGradient id="borderGrad" x1="0" y1="0" x2="112" y2="112" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#38bdf8"/>
+      <stop offset="35%" stop-color="#818cf8"/>
+      <stop offset="70%" stop-color="#c084fc"/>
+      <stop offset="100%" stop-color="#f472b6"/>
+    </linearGradient>
     <linearGradient id="arc1" x1="16" y1="76" x2="96" y2="76" gradientUnits="userSpaceOnUse">
       <stop offset="0%" stop-color="#38bdf8"/>
       <stop offset="35%" stop-color="#818cf8"/>
@@ -16,7 +22,7 @@
       <stop offset="100%" stop-color="#a78bfa"/>
     </linearGradient>
   </defs>
-  <rect x="4" y="4" width="104" height="104" rx="24" fill="url(#bg)" stroke="#334155" stroke-width="1.5"/>
+  <rect x="4" y="4" width="104" height="104" rx="24" fill="url(#bg)" stroke="url(#borderGrad)" stroke-width="2.5"/>
   <path d="M18 76C18 52 35 34 56 34C77 34 94 52 94 76" stroke="url(#arc1)" stroke-width="7" stroke-linecap="round" opacity="0.95"/>
   <path d="M29 76C29 58 41 45 56 45C71 45 83 58 83 76" stroke="url(#arc2)" stroke-width="5" stroke-linecap="round" opacity="0.85"/>
   <path d="M40 76C40 65 47 56 56 56C65 56 72 65 72 76" stroke="#e2e8f0" stroke-width="3" stroke-linecap="round" opacity="0.55"/>

@@ -26,24 +26,17 @@
 
 ## 核心能力
 
-- **多协议自定义模型接入与思考路由**
-  - 支持接入 **OpenAI Chat / Responses、Anthropic、Gemini、Ollama** 及任意兼容中转站，内置 31 个主流服务商预设与一键 `/models` 探测
-  - 完整支持 `Low / Medium / High / XHigh / Max` 5 档思考等级路由与 HTTP `400/422` 自动降级重试（按 `(apiUrl, model)` 缓存可用上限）
-  - **防掉登录保护**：第三方服务商返回 `401 / 403` 时自动重映射为 `400`，避免 Antigravity 误判 Google 登录态失效而踢回登录页
-  - 原生保留 `thoughtSignature` 400 自动修复、Anthropic 思考签名清理与受损会话主动修复
-- **Electron 原生 `net.fetch` 传输与高可用透传**
-  - 主进程所有官方转发统一走 Chromium 原生 `net.fetch`（原生 HTTP/2 多路复用、BoringSSL 与系统代理栈），非 Electron / 测试环境自动回退到 `globalThis.fetch`
-  - 对 `loadCodeAssist`、`cascadeNuxes`、`fetchUserInfo`、`retrieveUserQuotaSummary`、`writeTrajectoryAcls` 等控制与元数据接口采用**零缓冲纯流式透传**，保留 `accept-encoding`，并在输出端安全剥离 `content-encoding` / `content-length` 防止二次解压
-  - 启动期控制接口使用 15s / 20s 有界超时与退避重试；`/v1internal:listExperiments` 内置**内存缓存兜底**，防止代理瞬时抖动返回 `502` 导致插件或 sidecar 启动失败
-  - 官方生成流（`streamGenerateContent` / `generateContent`）保留 300s 空闲超时，仅在首包前的连接级错误时重试一次，不在超时后重复提交非幂等请求
-- **设置页可视化模型管理 UI**
-  - 在 Antigravity 设置页「Models & Usage」内嵌可视化控制台（`已选模型与思考等级` + `提供方与密钥`）
-  - 模型声明原子写入 `~/.gemini/antigravity/hermes_models.yaml`，API 密钥隔离存入 `~/.gemini/antigravity/.env`，支持行内改名与一键恢复默认显示名
-- **Orchestrator / Executor 角色与会话路由**
-  - 支持在原生 `Orchestrator` / `Executor` 角色选择器中解锁内置与自选模型（通过 `/v1internal:listExperiments` 合并注入）
-  - 支持子代理（Subagent）跨模型路由与 `x-opencode-session` 按会话路由请求头（兼容 OpenCode Go 网关）
-- **事务化部署与健康检查**
-  - 提供只读预检（`--check`）、事务化部署、无损还原（`--restore`）以及 `doctor` 环境体检，仅向 `app.asar` 注入受白名单校验的 `dist/modelPatch` 模块
+> 设计参考上游项目：[Luofeng-Cloud/antigravity-api-patch](https://github.com/Luofeng-Cloud/antigravity-api-patch)
+
+| 模块 | 核心特性 |
+| --- | --- |
+| **多协议自定义模型接入** | 支持 **OpenAI Chat / Responses、Anthropic、Gemini、Ollama** 及任意兼容中转站，内置 31 个主流服务商预设与一键 `/models` 探测；完整支持 `Low / Medium / High / XHigh / Max` 5 档思考等级路由与 HTTP `400/422` 自动降级缓存。 |
+| **防掉登录与签名修复** | 第三方服务商返回 `401 / 403` 时自动重映射为 `400`，避免误判 Google 登录态失效；保留 `thoughtSignature` 400 自动修复、Anthropic 思考签名清理与受损会话主动修复。 |
+| **Electron `net.fetch` 传输** | 主进程官方流量统一走 Chromium 原生 `net.fetch`（HTTP/2、BoringSSL 与系统代理栈），非 Electron / 测试环境自动回退 `globalThis.fetch`；控制与元数据接口走**零缓冲纯流式透传**，保留 `accept-encoding` 并在输出端安全剥离 `content-encoding` / `content-length`。 |
+| **启动韧性与流式超时** | 控制接口使用 15s / 20s 有界超时与退避重试，`/v1internal:listExperiments` 内置**内存缓存兜底**以防止瞬时 `502` 影响插件加载；官方生成流保留 300s 空闲超时，仅在首包前连接级错误时重试一次，不在超时后重复提交非幂等请求。 |
+| **可视化设置面板** | 在 Antigravity 设置页「Models & Usage」内嵌控制台（`已选模型与思考等级` + `提供方与密钥`），模型配置原子写入 `~/.gemini/antigravity/hermes_models.yaml`，API 密钥隔离存入 `~/.gemini/antigravity/.env`，支持行内改名与一键恢复默认显示名。 |
+| **角色解锁与会话路由** | 通过 `/v1internal:listExperiments` 在原生 `Orchestrator` / `Executor` 选择器中解锁内置与自选模型；支持子代理（Subagent）跨模型路由与 `x-opencode-session` 按会话路由请求头（兼容 OpenCode Go 网关）。 |
+| **事务化部署与体检** | 提供只读预检（`--check`）、事务化部署、无损还原（`--restore`）以及 `doctor` 环境体检，仅向 `app.asar` 注入受白名单校验的 `dist/modelPatch` 模块，默认不改 `language_server.exe`。 |
 
 ## 快速上手
 
