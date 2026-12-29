@@ -75,7 +75,8 @@ describe('plugin/ops', () => {
     });
     assert.ok(linux.includes('pkill -TERM -xi "antigravity"'));
     assert.ok(linux.includes('scripts/deploy.mjs --restore'));
-    assert.ok(linux.includes('nohup "$EXE_PATH"'));
+    assert.ok(linux.includes('env -u ELECTRON_RUN_AS_NODE nohup "$EXE_PATH"'));
+    assert.ok(mac.includes('env -u ELECTRON_RUN_AS_NODE open -a "$EXE_PATH"'));
   });
 });
 

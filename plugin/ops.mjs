@@ -66,7 +66,14 @@ export function resolveAntigravityExecutable() {
       path.join(os.homedir(), '.local', 'share', 'antigravity', 'antigravity'),
     ];
     for (const candidate of candidates) {
-      if (fs.existsSync(candidate)) return candidate;
+      try {
+        if (!fs.statSync(candidate).isDirectory()) {
+          fs.accessSync(candidate, fs.constants.X_OK);
+          return candidate;
+        }
+      } catch {
+        // Keep checking fallbacks.
+      }
     }
   }
   return undefined;
@@ -351,14 +358,14 @@ pkill -KILL -xi "antigravity" >/dev/null 2>&1 || true`;
   const relaunchBlock =
     platform === 'darwin'
       ? `if [ -n "$EXE_PATH" ] && [ -e "$EXE_PATH" ]; then
-  open -a "$EXE_PATH" >/dev/null 2>&1 || true
+  env -u ELECTRON_RUN_AS_NODE open -a "$EXE_PATH" >/dev/null 2>&1 || true
 else
-  open -a "Antigravity" >/dev/null 2>&1 || true
+  env -u ELECTRON_RUN_AS_NODE open -a "Antigravity" >/dev/null 2>&1 || true
 fi`
       : `if [ -n "$EXE_PATH" ] && [ -x "$EXE_PATH" ]; then
-  nohup "$EXE_PATH" >/dev/null 2>&1 &
+  env -u ELECTRON_RUN_AS_NODE nohup "$EXE_PATH" >/dev/null 2>&1 &
 elif command -v antigravity >/dev/null 2>&1; then
-  nohup antigravity >/dev/null 2>&1 &
+  env -u ELECTRON_RUN_AS_NODE nohup antigravity >/dev/null 2>&1 &
 fi`;
 
   return `#!/bin/sh
@@ -373,14 +380,34 @@ MODE=${shQuote(mode)}
 sleep 1.5
 printf '=== AGY Bifrost %s started %s ===\\n' "$MODE" "$(date -u +"%Y-%m-%dT%H:%M:%SZ")" > "$LOG_PATH"
 
+if [ ! -d "$INTEGRATION_DIR" ]; then
+  printf 'ERROR: integration directory not found: %s\\n' "$INTEGRATION_DIR" >> "$LOG_PATH"
+  "$NODE_BIN" -e '
+const fs = require("node:fs");
+const [mode, logPath, resultPath] = process.argv.slice(1);
+fs.writeFileSync(resultPath, JSON.stringify({
+  mode,
+  ok: false,
+  exitCode: 1,
+  finishedAt: new Date().toISOString(),
+  message: "integration directory not found",
+}, null, 2), "utf8");
+' "$MODE" "$LOG_PATH" "$RESULT_PATH"
+  exit 1
+fi
+
 # 1. Gracefully close Antigravity
 ${quitBlock}
 sleep 0.5
 
 # 2. Execute deploy / restore
-cd "$INTEGRATION_DIR" || exit 1
-"$NODE_BIN" scripts/deploy.mjs${deployFlag} >> "$LOG_PATH" 2>&1
-EXIT_CODE=$?
+if cd "$INTEGRATION_DIR"; then
+  "$NODE_BIN" scripts/deploy.mjs${deployFlag} >> "$LOG_PATH" 2>&1
+  EXIT_CODE=$?
+else
+  printf 'ERROR: failed to cd into %s\\n' "$INTEGRATION_DIR" >> "$LOG_PATH"
+  EXIT_CODE=1
+fi
 
 # 3. Write structured JSON result via Node (safe against quotes/newlines)
 "$NODE_BIN" -e '
@@ -483,6 +510,7 @@ export async function scheduleDetachedPatchOp(repoRoot, mode, options = {}) {
       nodePath: process.execPath,
     });
     fs.writeFileSync(scriptPath, script, { encoding: 'utf8', mode: 0o700 });
+    fs.chmodSync(scriptPath, 0o700);
     const child = spawn('/bin/sh', [scriptPath], { detached: true, stdio: 'ignore' });
     child.unref();
     return { started: true, mode, logPath, resultPath };
