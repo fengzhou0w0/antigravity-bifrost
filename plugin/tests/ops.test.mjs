@@ -98,4 +98,41 @@ describe('plugin/mcp-server', () => {
     assert.match(html, /\[hidden\]\s*\{\s*display:\s*none\s*!important;\s*\}/);
     assert.ok(html.includes('bf-confirm" class="bf-confirm" hidden'));
   });
+
+  it('handles stdio JSON-RPC tools/call for dashboard, logs, doctor, and status', async () => {
+    const serverPath = path.resolve(__dirname, '..', 'mcp-server.mjs');
+    const messages = [
+      {
+        jsonrpc: '2.0',
+        id: 1,
+        method: 'initialize',
+        params: {
+          protocolVersion: '2024-11-05',
+          capabilities: {},
+          clientInfo: { name: 'test', version: '1.0.0' },
+        },
+      },
+      { jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: 'bifrost_status', arguments: {} } },
+      { jsonrpc: '2.0', id: 3, method: 'tools/call', params: { name: 'bifrost_get_dashboard', arguments: {} } },
+      { jsonrpc: '2.0', id: 4, method: 'tools/call', params: { name: 'bifrost_get_logs', arguments: { maxLines: 20 } } },
+      { jsonrpc: '2.0', id: 5, method: 'tools/call', params: { name: 'bifrost_run_doctor', arguments: {} } },
+    ];
+    const stdout = await new Promise((resolve, reject) => {
+      const child = execFile(process.execPath, [serverPath], { timeout: 15000 }, (err, out) => {
+        if (err && !out) reject(err);
+        else resolve(String(out || ''));
+      });
+      child.stdin.write(`${messages.map((m) => JSON.stringify(m)).join('\n')}\n`);
+      child.stdin.end();
+    });
+    const parsed = stdout
+      .split(/\r?\n/)
+      .filter(Boolean)
+      .map((line) => JSON.parse(line));
+    const byId = new Map(parsed.map((item) => [item.id, item]));
+    assert.ok(byId.get(2)?.result?.structuredContent?.patchStatus);
+    assert.ok(Array.isArray(byId.get(3)?.result?.structuredContent?.providers));
+    assert.ok(Array.isArray(byId.get(4)?.result?.structuredContent?.lines));
+    assert.ok(Array.isArray(byId.get(5)?.result?.structuredContent?.checks));
+  });
 });

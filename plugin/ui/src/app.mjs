@@ -58,7 +58,16 @@ function btn(label, onClick, className = 'bf-btn', disabled = false) {
   const b = el('button', className, label);
   b.type = 'button';
   b.disabled = disabled;
-  b.addEventListener('click', onClick);
+  b.addEventListener('click', (event) => {
+    if (b.disabled) return;
+    const result = onClick(event);
+    if (result && typeof result.then === 'function') {
+      b.disabled = true;
+      result.finally(() => {
+        if (b.isConnected) b.disabled = disabled;
+      });
+    }
+  });
   return b;
 }
 
@@ -112,12 +121,27 @@ function applyDashboard(data) {
   render();
 }
 
-async function refreshDashboard() {
+async function refreshDashboard(notify = false) {
+  const refreshBtn = document.getElementById('bf-btn-refresh');
+  if (refreshBtn) {
+    refreshBtn.disabled = true;
+    refreshBtn.textContent = '刷新中...';
+  }
   try {
     const data = await callTool('bifrost_get_dashboard');
     applyDashboard(data);
+    if (notify) {
+      const t = new Date().toLocaleTimeString('zh-CN', { hour12: false });
+      const status = data?.patchStatus?.proxyHealthy ? '代理在线' : '代理未响应';
+      showToast(`已刷新（${status} · ${t}）`, 'ok', 2500);
+    }
   } catch (err) {
     showToast(`刷新失败：${err.message}`, 'err');
+  } finally {
+    if (refreshBtn) {
+      refreshBtn.disabled = false;
+      refreshBtn.textContent = '刷新';
+    }
   }
 }
 
@@ -366,6 +390,7 @@ function renderOverview(root) {
         const logs = await callTool('bifrost_get_logs', { maxLines: 80 });
         if (state.dashboard) state.dashboard.logs = logs;
         render();
+        showToast(`已刷新日志（${(logs?.lines || []).length} 行）`, 'ok', 2200);
       } catch (err) {
         showToast(`读取日志失败：${err.message}`, 'err');
       }
@@ -1221,12 +1246,17 @@ function bindStaticEvents() {
       render();
     });
   }
-  document.getElementById('bf-btn-refresh')?.addEventListener('click', () => void refreshDashboard());
+  document.getElementById('bf-btn-refresh')?.addEventListener('click', () => void refreshDashboard(true));
   document.getElementById('bf-btn-folder')?.addEventListener('click', async () => {
+    const folderBtn = document.getElementById('bf-btn-folder');
+    if (folderBtn) folderBtn.disabled = true;
     try {
-      await callTool('bifrost_open_config_folder');
+      const res = await callTool('bifrost_open_config_folder');
+      showToast(res?.path ? `已打开配置目录：${res.path}` : '已打开配置目录', 'ok', 2500);
     } catch (err) {
       showToast(`打开失败：${err.message}`, 'err');
+    } finally {
+      if (folderBtn) folderBtn.disabled = false;
     }
   });
   document.getElementById('bf-confirm-cancel')?.addEventListener('click', hideConfirm);

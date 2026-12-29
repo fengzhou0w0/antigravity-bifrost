@@ -397,7 +397,7 @@ export function openConfigFolder(dataDir = resolveDataDir()) {
   try {
     fs.mkdirSync(dataDir, { recursive: true });
     if (process.platform === 'win32') {
-      const child = spawn('explorer.exe', [dataDir], { detached: true, stdio: 'ignore', windowsHide: true });
+      const child = spawn('explorer.exe', [dataDir], { detached: true, stdio: 'ignore' });
       child.unref();
     } else if (process.platform === 'darwin') {
       const child = spawn('open', [dataDir], { detached: true, stdio: 'ignore' });
