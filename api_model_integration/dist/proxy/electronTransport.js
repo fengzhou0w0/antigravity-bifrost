@@ -204,8 +204,12 @@ async function fetchUpstreamWithRetry(url, init = {}, options = {}) {
             if (isAbortSignalError(callerSignal)) {
                 throw error;
             }
-            const retryable = timedOut || isRetryable(error);
+            const allowTimeoutRetry = options.retryOnTimeout !== false;
+            const retryable = timedOut ? allowTimeoutRetry : isRetryable(error);
             if (!retryable || attempt >= maxRetries) {
+                if (timedOut && attemptController.signal.reason) {
+                    throw attemptController.signal.reason;
+                }
                 throw error;
             }
             const waitMs = retryDelaysMs[attempt] ?? retryDelaysMs[retryDelaysMs.length - 1] ?? 150;
@@ -261,7 +265,7 @@ function buildNodeResponseHeaders(headers) {
  * and client disconnects.
  */
 async function pipeWebResponseToNode(webRes, res, options = {}) {
-    if (res.destroyed || res.writableEnded) {
+    if (res.destroyed || res.writableEnded || options.signal?.aborted) {
         void webRes.body?.cancel().catch(() => undefined);
         return;
     }
@@ -405,7 +409,7 @@ function webResponseToNodeIncomingMessage(webRes, options = {}) {
     };
     if (options.signal?.aborted) {
         void reader.cancel().catch(() => undefined);
-        pass.destroy(options.signal.reason instanceof Error ? options.signal.reason : new Error('Aborted'));
+        pass.end();
         return adapted;
     }
     options.signal?.addEventListener('abort', onAbort, { once: true });

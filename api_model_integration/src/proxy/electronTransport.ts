@@ -21,6 +21,8 @@ export interface UpstreamFetchOptions {
   retryDelaysMs?: number[];
   /** Caller cancellation signal; aborting this cancels immediately and suppresses retries. */
   signal?: AbortSignal;
+  /** Whether per-attempt timeouts should trigger a retry (default true; set false for non-idempotent generation). */
+  retryOnTimeout?: boolean;
   /** Optional custom retry predicate. */
   isRetryable?: (error: unknown) => boolean;
   /** Optional callback fired before each retry attempt. */
@@ -255,8 +257,12 @@ export async function fetchUpstreamWithRetry(
       if (isAbortSignalError(callerSignal)) {
         throw error;
       }
-      const retryable = timedOut || isRetryable(error);
+      const allowTimeoutRetry = options.retryOnTimeout !== false;
+      const retryable = timedOut ? allowTimeoutRetry : isRetryable(error);
       if (!retryable || attempt >= maxRetries) {
+        if (timedOut && attemptController.signal.reason) {
+          throw attemptController.signal.reason;
+        }
         throw error;
       }
       const waitMs = retryDelaysMs[attempt] ?? retryDelaysMs[retryDelaysMs.length - 1] ?? 150;
@@ -321,7 +327,7 @@ export async function pipeWebResponseToNode(
   res: http.ServerResponse,
   options: PipeResponseOptions = {},
 ): Promise<void> {
-  if (res.destroyed || res.writableEnded) {
+  if (res.destroyed || res.writableEnded || options.signal?.aborted) {
     void webRes.body?.cancel().catch(() => undefined);
     return;
   }
@@ -467,7 +473,7 @@ export function webResponseToNodeIncomingMessage(
 
   if (options.signal?.aborted) {
     void reader.cancel().catch(() => undefined);
-    pass.destroy(options.signal.reason instanceof Error ? options.signal.reason : new Error('Aborted'));
+    pass.end();
     return adapted;
   }
 

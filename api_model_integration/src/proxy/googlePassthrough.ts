@@ -78,7 +78,7 @@ export interface OfficialGenerationDeps {
   ensureCloudCodeFunctionCallSignatures: (body: Buffer) => Buffer;
   proactivelyCleanAnthropicHistory: (body: Buffer) => Buffer;
   classifyCloudCodeSignatureError: (status: number, errorText: string) => 'gemini' | 'anthropic' | null;
-  rewriteCloudCodeThoughtSignatures: (body: Buffer) => Buffer | null;
+  rewriteCloudCodeThoughtSignatures: (body: Buffer) => Buffer | null | undefined;
   tryRewriteAnthropicSignatureError: (body: Buffer) => Buffer | null;
   forwardNativeGeneration: (
     upstream: http.IncomingMessage,
@@ -269,7 +269,7 @@ export async function passthroughOfficialRequest(
         },
       },
     );
-    await pipeWebResponseToNode(webRes, res);
+    await pipeWebResponseToNode(webRes, res, { signal: controller.signal });
   } catch (error) {
     if (controller.signal.aborted || options.isShuttingDown?.()) return;
     const msg = error instanceof Error ? error.message : String(error);
@@ -515,6 +515,7 @@ export async function forwardOfficialGenerationWithTransport(
         timeoutMs: proxyTimeoutMs,
         retryTimeoutMs: proxyTimeoutMs,
         maxRetries: 1,
+        retryOnTimeout: false,
         signal: controller.signal,
         onRetry: (attempt, error, delayMs) => {
           const msg = error instanceof Error ? error.message : String(error);
@@ -580,6 +581,10 @@ export async function forwardOfficialGenerationWithTransport(
     };
 
     if (options.nativeSubagent) {
+      if (controller.signal.aborted || deps.isShuttingDown?.() || res.destroyed || res.writableEnded) {
+        void webRes.body?.cancel().catch(() => undefined);
+        return;
+      }
       const adapted = webResponseToNodeIncomingMessage(webRes, {
         idleTimeoutMs: proxyTimeoutMs,
         signal: controller.signal,

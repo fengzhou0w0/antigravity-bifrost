@@ -45,7 +45,7 @@ export interface OfficialGenerationDeps {
     ensureCloudCodeFunctionCallSignatures: (body: Buffer) => Buffer;
     proactivelyCleanAnthropicHistory: (body: Buffer) => Buffer;
     classifyCloudCodeSignatureError: (status: number, errorText: string) => 'gemini' | 'anthropic' | null;
-    rewriteCloudCodeThoughtSignatures: (body: Buffer) => Buffer | null;
+    rewriteCloudCodeThoughtSignatures: (body: Buffer) => Buffer | null | undefined;
     tryRewriteAnthropicSignatureError: (body: Buffer) => Buffer | null;
     forwardNativeGeneration: (upstream: http.IncomingMessage, downstream: http.ServerResponse, routing: NativeSubagentRouting, streamHint: boolean) => Promise<void>;
     isShuttingDown?: () => boolean;

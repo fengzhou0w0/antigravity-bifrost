@@ -179,7 +179,7 @@ async function passthroughOfficialRequest(req, res, reqBody, options = {}) {
                 electron_log_1.default.warn(`[Proxy] Retrying official passthrough ${req.url} (attempt ${attempt}, wait ${delayMs}ms): ${msg}`);
             },
         });
-        await (0, electronTransport_1.pipeWebResponseToNode)(webRes, res);
+        await (0, electronTransport_1.pipeWebResponseToNode)(webRes, res, { signal: controller.signal });
     }
     catch (error) {
         if (controller.signal.aborted || options.isShuttingDown?.())
@@ -396,6 +396,7 @@ async function forwardOfficialGenerationWithTransport(req, res, reqBody, deps, o
             timeoutMs: proxyTimeoutMs,
             retryTimeoutMs: proxyTimeoutMs,
             maxRetries: 1,
+            retryOnTimeout: false,
             signal: controller.signal,
             onRetry: (attempt, error, delayMs) => {
                 const msg = error instanceof Error ? error.message : String(error);
@@ -453,6 +454,10 @@ async function forwardOfficialGenerationWithTransport(req, res, reqBody, deps, o
             electron_log_1.default.error(`[Proxy] Google proxy request timed out after ${timeoutLabel} (phase=mid-stream, bodyMB=${bodyMb}, url=${deps.redactUrlForLog(rawUrl)})`);
         };
         if (options.nativeSubagent) {
+            if (controller.signal.aborted || deps.isShuttingDown?.() || res.destroyed || res.writableEnded) {
+                void webRes.body?.cancel().catch(() => undefined);
+                return;
+            }
             const adapted = (0, electronTransport_1.webResponseToNodeIncomingMessage)(webRes, {
                 idleTimeoutMs: proxyTimeoutMs,
                 signal: controller.signal,

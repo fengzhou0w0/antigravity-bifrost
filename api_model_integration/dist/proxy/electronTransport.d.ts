@@ -17,6 +17,8 @@ export interface UpstreamFetchOptions {
     retryDelaysMs?: number[];
     /** Caller cancellation signal; aborting this cancels immediately and suppresses retries. */
     signal?: AbortSignal;
+    /** Whether per-attempt timeouts should trigger a retry (default true; set false for non-idempotent generation). */
+    retryOnTimeout?: boolean;
     /** Optional custom retry predicate. */
     isRetryable?: (error: unknown) => boolean;
     /** Optional callback fired before each retry attempt. */
