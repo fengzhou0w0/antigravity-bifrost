@@ -91,4 +91,11 @@ describe('plugin/mcp-server', () => {
     });
     assert.match(stdout, /"serverInfo":\{"name":"antigravity-bifrost"/);
   });
+
+  it('built panel.html enforces [hidden] display:none so confirm bar stays hidden by default', () => {
+    const htmlPath = path.resolve(__dirname, '..', 'ui', 'dist', 'panel.html');
+    const html = fs.readFileSync(htmlPath, 'utf8');
+    assert.match(html, /\[hidden\]\s*\{\s*display:\s*none\s*!important;\s*\}/);
+    assert.ok(html.includes('bf-confirm" class="bf-confirm" hidden'));
+  });
 });

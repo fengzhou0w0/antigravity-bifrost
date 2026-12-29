@@ -38,7 +38,9 @@ let state = {
   modelSearch: '',
   providerSearch: '',
   expandedProvider: null,
+  revealedUrlByScope: {},
   discoveredByScope: {},
+  discSearchByScope: {},
   showAddCustom: false,
   confirmAction: null,
   toastTimer: null,
@@ -139,10 +141,43 @@ function updateHeader() {
   }
 }
 
+function maskBaseUrl(rawUrl) {
+  const s = String(rawUrl || '').trim();
+  if (!s) return '未配置';
+  try {
+    const u = new URL(s);
+    const host = u.hostname;
+    let maskedHost = host;
+    if (host.startsWith('[') && host.endsWith(']')) {
+      const inner = host.slice(1, -1);
+      const firstSeg = inner.split(':')[0] || 'ip6';
+      maskedHost = `[${firstSeg}:***]`;
+    } else if (/^\d+\.\d+\.\d+\.\d+$/.test(host)) {
+      const parts = host.split('.');
+      maskedHost = `${parts[0]}.*.*.${parts[3]}`;
+    } else if (host.length > 6) {
+      maskedHost = `${host.slice(0, 2)}***${host.slice(-3)}`;
+    } else {
+      maskedHost = '***';
+    }
+    const port = u.port ? `:${u.port}` : '';
+    const pathname = u.pathname && u.pathname !== '/' ? u.pathname : '';
+    return `${u.protocol}//${maskedHost}${port}${pathname}`;
+  } catch {
+    return s.length > 10 ? `${s.slice(0, 6)}***` : '***';
+  }
+}
+
 function groupLogicalModels(models, providers = []) {
   const providerIsCustom = new Map();
+  const selectedMetaMap = new Map();
   for (const p of providers || []) {
-    if (p?.scopeKey) providerIsCustom.set(p.scopeKey, Boolean(p.isCustom));
+    if (!p?.scopeKey) continue;
+    providerIsCustom.set(p.scopeKey, Boolean(p.isCustom));
+    for (const sm of p.selectedModels || []) {
+      if (sm?.modelKey) selectedMetaMap.set(`${p.scopeKey}::${sm.modelKey}`, sm);
+      if (sm?.externalModelName) selectedMetaMap.set(`${p.scopeKey}::${sm.externalModelName}`, sm);
+    }
   }
   const groups = new Map();
   for (const m of models || []) {
@@ -154,6 +189,7 @@ function groupLogicalModels(models, providers = []) {
     const modelKey = m.modelKey || m.externalModelName || rawDisplay;
     const key = `${scopeKey}::${modelKey}`;
     if (!groups.has(key)) {
+      const sm = selectedMetaMap.get(key) || selectedMetaMap.get(`${scopeKey}::${m.externalModelName || ''}`);
       groups.set(key, {
         key,
         scopeKey,
@@ -162,10 +198,13 @@ function groupLogicalModels(models, providers = []) {
           ? providerIsCustom.get(scopeKey)
           : m.isCustom === true || m.source === 'custom' || String(m.provider || '').startsWith('custom'),
         provider: m.provider || scopeKey,
-        displayName: familyLabel,
+        displayName: sm?.displayName || familyLabel,
+        hasCustomDisplayName: Boolean(sm?.hasCustomDisplayName),
         externalModelName: m.externalModelName || modelKey,
+        thinkingMode: sm?.thinkingMode || '',
+        fixedEffort: sm?.fixedEffort || m.reasoningEffort || 'high',
         thinkingLevels: new Set(),
-        nativeRoles: new Set(Array.isArray(m.nativeRoles) ? m.nativeRoles : []),
+        nativeRoles: new Set(Array.isArray(sm?.nativeRoles) ? sm.nativeRoles : Array.isArray(m.nativeRoles) ? m.nativeRoles : []),
         variants: [],
       });
     }
@@ -424,35 +463,105 @@ function renderModels(root) {
       );
       card.append(renameRow);
 
-      // Thinking levels chips
-      const lvRow = el('div', 'bf-row');
-      lvRow.append(el('span', 'bf-muted', '思考档位：'));
-      const activeSet = new Set(g.thinkingLevels);
-      for (const lv of THINKING_KEYS) {
-        const chip = el('button', `bf-chip ${activeSet.has(lv) ? 'active' : ''}`, LEVEL_LABELS[lv]);
-        chip.type = 'button';
-        chip.addEventListener('click', async () => {
-          const nextSet = new Set(activeSet);
-          if (nextSet.has(lv)) nextSet.delete(lv);
-          else nextSet.add(lv);
-          const nextLevels = THINKING_KEYS.filter((k) => nextSet.has(k));
+      // Thinking mode (multi / fixed / off) + level controls
+      const effectiveMode =
+        g.thinkingMode || (g.thinkingLevels.size > 1 ? 'multi' : g.thinkingLevels.size === 1 ? 'fixed' : 'off');
+      const modeRow = el('div', 'bf-row');
+      modeRow.append(el('span', 'bf-muted', '思考模式：'));
+      const modeSel = el('select', 'bf-select');
+      for (const [val, lbl] of [
+        ['multi', '多档展开'],
+        ['fixed', '固定档位'],
+        ['off', '关闭思考'],
+      ]) {
+        const opt = el('option', '', lbl);
+        opt.value = val;
+        modeSel.append(opt);
+      }
+      modeSel.value = effectiveMode;
+      modeSel.addEventListener('change', async () => {
+        const nextMode = modeSel.value;
+        const payload = {
+          scopeKey: g.scopeKey,
+          modelKey: g.modelKey,
+          isCustom: g.isCustom,
+          thinkingMode: nextMode,
+        };
+        if (nextMode === 'multi') {
+          payload.thinkingLevels = g.thinkingLevels.size
+            ? THINKING_KEYS.filter((k) => g.thinkingLevels.has(k))
+            : ['low', 'medium', 'high'];
+        } else if (nextMode === 'fixed') {
+          payload.fixedEffort = THINKING_KEYS.includes(g.fixedEffort) ? g.fixedEffort : 'high';
+        }
+        try {
+          const res = await callTool('bifrost_update_model_thinking', payload);
+          applyDashboard(res?.dashboard);
+          showToast('已更新思考模式', 'ok');
+        } catch (err) {
+          modeSel.value = effectiveMode;
+          showToast(`更新思考模式失败：${err.message}`, 'err');
+        }
+      });
+      modeRow.append(modeSel);
+
+      if (effectiveMode === 'fixed') {
+        const fixedSel = el('select', 'bf-select');
+        for (const lv of THINKING_KEYS) {
+          const opt = el('option', '', LEVEL_LABELS[lv]);
+          opt.value = lv;
+          fixedSel.append(opt);
+        }
+        fixedSel.value = THINKING_KEYS.includes(g.fixedEffort) ? g.fixedEffort : 'high';
+        fixedSel.addEventListener('change', async () => {
           try {
             const res = await callTool('bifrost_update_model_thinking', {
               scopeKey: g.scopeKey,
               modelKey: g.modelKey,
               isCustom: g.isCustom,
-              thinkingMode: nextLevels.length ? 'multi' : 'off',
-              thinkingLevels: nextLevels,
+              thinkingMode: 'fixed',
+              fixedEffort: fixedSel.value,
             });
             applyDashboard(res?.dashboard);
-            showToast('已更新思考档位', 'ok');
+            showToast(`已切换固定档位为 ${LEVEL_LABELS[fixedSel.value]}`, 'ok');
           } catch (err) {
-            showToast(`更新思考档位失败：${err.message}`, 'err');
+            showToast(`更新固定档位失败：${err.message}`, 'err');
           }
         });
-        lvRow.append(chip);
+        modeRow.append(fixedSel);
       }
-      card.append(lvRow);
+      card.append(modeRow);
+
+      if (effectiveMode === 'multi') {
+        const lvRow = el('div', 'bf-row');
+        lvRow.append(el('span', 'bf-muted', '可选档位：'));
+        const activeSet = new Set(g.thinkingLevels);
+        for (const lv of THINKING_KEYS) {
+          const chip = el('button', `bf-chip ${activeSet.has(lv) ? 'active' : ''}`, LEVEL_LABELS[lv]);
+          chip.type = 'button';
+          chip.addEventListener('click', async () => {
+            const nextSet = new Set(activeSet);
+            if (nextSet.has(lv)) nextSet.delete(lv);
+            else nextSet.add(lv);
+            const nextLevels = THINKING_KEYS.filter((k) => nextSet.has(k));
+            try {
+              const res = await callTool('bifrost_update_model_thinking', {
+                scopeKey: g.scopeKey,
+                modelKey: g.modelKey,
+                isCustom: g.isCustom,
+                thinkingMode: nextLevels.length ? 'multi' : 'off',
+                thinkingLevels: nextLevels,
+              });
+              applyDashboard(res?.dashboard);
+              showToast('已更新思考档位', 'ok');
+            } catch (err) {
+              showToast(`更新思考档位失败：${err.message}`, 'err');
+            }
+          });
+          lvRow.append(chip);
+        }
+        card.append(lvRow);
+      }
 
       // Native Orchestrator / Executor roles
       const roleRow = el('div', 'bf-row');
@@ -591,24 +700,26 @@ function renderProviders(root) {
     const sa = (a.isCustom ? 2 : 0) + (a.hasApiKey ? 1 : 0);
     const sb = (b.isCustom ? 2 : 0) + (b.hasApiKey ? 1 : 0);
     if (sa !== sb) return sb - sa;
-    return String(a.displayName || a.scopeKey).localeCompare(String(b.displayName || b.scopeKey));
+    return String(a.name || a.scopeKey).localeCompare(String(b.name || b.scopeKey));
   });
 
   const renderProviderList = () => {
     listWrap.replaceChildren();
     const q = state.providerSearch.trim().toLowerCase();
     const list = q
-      ? sorted.filter((p) => `${p.displayName || ''} ${p.scopeKey || ''} ${p.baseUrl || ''}`.toLowerCase().includes(q))
+      ? sorted.filter((p) => `${p.name || ''} ${p.scopeKey || ''} ${p.description || ''}`.toLowerCase().includes(q))
       : sorted;
 
     for (const p of list) {
+      const labelName = p.name || p.scopeKey;
       const expanded = state.expandedProvider === p.scopeKey;
       const card = el('div', 'bf-card');
       const head = el('div', 'bf-card-head');
       const left = el('div', 'bf-row');
-      left.append(el('strong', '', p.displayName || p.scopeKey));
+      left.append(el('strong', '', labelName));
       if (p.isCustom) left.append(el('span', 'bf-badge', '自定义'));
-      left.append(el('span', `bf-pill ${p.hasApiKey ? 'ok' : ''}`, p.hasApiKey ? '已配密钥' : '未配密钥'));
+      if (p.baseUrl) left.append(el('span', 'bf-pill ok', `地址已配`));
+      left.append(el('span', `bf-pill ${p.hasApiKey ? 'ok' : ''}`, p.hasApiKey ? `密钥已配 ${p.maskedKey || ''}`.trim() : '未配密钥'));
       head.append(left);
       head.append(
         btn(expanded ? '收起' : '配置', () => {
@@ -619,12 +730,28 @@ function renderProviders(root) {
       card.append(head);
 
       if (expanded) {
-        const keyIn = el('input', 'bf-input bf-grow');
-        keyIn.type = 'password';
-        keyIn.placeholder = p.maskedApiKey ? `已保存（${p.maskedApiKey}），留空保持不变` : '输入 API Key';
+        const revealed = Boolean(state.revealedUrlByScope[p.scopeKey]);
+        const privacyRow = el('div', 'bf-privacy-row');
+        privacyRow.append(
+          el('span', `bf-pill ${p.baseUrl ? 'ok' : ''}`, p.baseUrl ? `地址：${maskBaseUrl(p.baseUrl)}` : '地址：未配置'),
+          el(
+            'span',
+            `bf-pill ${p.hasApiKey ? 'ok' : ''}`,
+            p.hasApiKey ? `密钥：已保存（${p.maskedKey || '已脱敏'}）` : '密钥：未配置',
+          ),
+          btn(revealed ? '隐藏地址' : '显示/编辑地址', () => {
+            state.revealedUrlByScope[p.scopeKey] = !revealed;
+            renderProviderList();
+          }),
+        );
+        card.append(privacyRow);
+
         const urlIn = el('input', 'bf-input bf-grow');
-        urlIn.placeholder = 'Base URL';
+        urlIn.type = revealed ? 'text' : 'password';
+        urlIn.placeholder = p.defaultBaseUrl ? `默认：${maskBaseUrl(p.defaultBaseUrl)}` : 'Base URL';
         urlIn.value = p.baseUrl || '';
+        urlIn.hidden = !revealed;
+
         const modeSel = el('select', 'bf-select');
         for (const m of API_MODES) {
           const opt = el('option', '', m.label);
@@ -633,6 +760,12 @@ function renderProviders(root) {
         }
         if (p.apiMode) modeSel.value = p.apiMode;
 
+        const keyIn = el('input', 'bf-input bf-grow');
+        keyIn.type = 'password';
+        keyIn.placeholder = p.hasApiKey
+          ? `已保存（${p.maskedKey || '已脱敏'}），留空保持不变`
+          : '输入 API Key（不会明文回显）';
+
         card.append(urlIn, modeSel, keyIn);
         const actRow = el('div', 'bf-row');
         actRow.append(
@@ -640,14 +773,15 @@ function renderProviders(root) {
             '保存凭据',
             async () => {
               try {
-                const res = await callTool('bifrost_save_credentials', {
+                const payload = {
                   scopeKey: p.scopeKey,
                   providerId: p.providerId,
                   isCustom: Boolean(p.isCustom),
-                  baseUrl: urlIn.value.trim() || undefined,
                   apiMode: modeSel.value,
                   apiKey: keyIn.value.trim() || undefined,
-                });
+                };
+                if (revealed && urlIn.value.trim()) payload.baseUrl = urlIn.value.trim();
+                const res = await callTool('bifrost_save_credentials', payload);
                 applyDashboard(res?.dashboard);
                 showToast('已保存凭据', 'ok');
               } catch (err) {
@@ -659,14 +793,15 @@ function renderProviders(root) {
           btn('探测模型', async () => {
             try {
               showToast('正在探测 /models ...', 'info', 0);
-              const res = await callTool('bifrost_discover_models', {
+              const payload = {
                 scopeKey: p.scopeKey,
                 isCustom: Boolean(p.isCustom),
-                baseUrl: urlIn.value.trim() || undefined,
                 apiMode: modeSel.value,
                 apiKey: keyIn.value.trim() || undefined,
                 forceRefresh: true,
-              });
+              };
+              if (revealed && urlIn.value.trim()) payload.baseUrl = urlIn.value.trim();
+              const res = await callTool('bifrost_discover_models', payload);
               state.discoveredByScope[p.scopeKey] = res?.models || [];
               showToast(`探测完成：发现 ${(res?.models || []).length} 个模型`, 'ok');
               renderProviderList();
@@ -675,12 +810,36 @@ function renderProviders(root) {
             }
           }),
         );
+        if (p.hasApiKey) {
+          actRow.append(
+            btn(
+              '清除密钥',
+              () => {
+                requestConfirm(`确认清除「${labelName}」已保存的 API Key？`, async () => {
+                  try {
+                    const res = await callTool('bifrost_save_credentials', {
+                      scopeKey: p.scopeKey,
+                      providerId: p.providerId,
+                      isCustom: Boolean(p.isCustom),
+                      clearApiKey: true,
+                    });
+                    applyDashboard(res?.dashboard);
+                    showToast('已清除密钥', 'ok');
+                  } catch (err) {
+                    showToast(`清除失败：${err.message}`, 'err');
+                  }
+                });
+              },
+              'bf-btn bf-btn-danger',
+            ),
+          );
+        }
         if (p.isCustom) {
           actRow.append(
             btn(
               '删除节点',
               () => {
-                requestConfirm(`确认删除自定义提供方「${p.displayName || p.scopeKey}」？`, async () => {
+                requestConfirm(`确认删除自定义提供方「${labelName}」？`, async () => {
                   try {
                     const res = await callTool('bifrost_delete_custom_provider', { scopeKey: p.scopeKey });
                     state.expandedProvider = null;
@@ -697,46 +856,93 @@ function renderProviders(root) {
         }
         card.append(actRow);
 
-        const discovered = state.discoveredByScope[p.scopeKey] || [];
+        // Manual add model ID (for relays without /models)
+        const manualRow = el('div', 'bf-row');
+        const manualIn = el('input', 'bf-input bf-grow');
+        manualIn.placeholder = '手动添加模型 ID（用于不支持 /models 探测的中转站）';
+        manualRow.append(
+          manualIn,
+          btn('添加并启用', async () => {
+            const id = manualIn.value.trim();
+            if (!id) {
+              showToast('请输入模型 ID', 'err');
+              return;
+            }
+            try {
+              const res = await callTool('bifrost_toggle_model', {
+                scopeKey: p.scopeKey,
+                modelId: id,
+                enabled: true,
+                isCustom: Boolean(p.isCustom),
+              });
+              applyDashboard(res?.dashboard);
+              showToast(`已添加并启用 ${id}`, 'ok');
+            } catch (err) {
+              showToast(`添加失败：${err.message}`, 'err');
+            }
+          }),
+        );
+        card.append(manualRow);
+
+        const discovered = state.discoveredByScope[p.scopeKey] ?? p.cachedModels ?? [];
         if (discovered.length) {
           const enabledIds = new Set(
             (state.dashboard?.models || [])
               .filter((m) => (m.scopeKey || m.provider) === p.scopeKey)
-              .map((m) => m.externalModelName),
+              .map((m) => m.modelKey || m.externalModelName),
           );
-          const listEl = el('div', 'bf-model-disc-list');
-          for (const dm of discovered.slice(0, 120)) {
-            const item = el('div', 'bf-model-disc-item');
-            const id = dm.id || dm.modelId || dm.name;
-            item.append(el('span', '', dm.displayName ? `${dm.displayName} (${id})` : id));
-            const isOn = enabledIds.has(id);
-            item.append(
-              btn(
-                isOn ? '已启用' : '启用',
-                async () => {
-                  try {
-                    const res = await callTool('bifrost_toggle_model', {
-                      scopeKey: p.scopeKey,
-                      modelId: id,
-                      enabled: !isOn,
-                      isCustom: Boolean(p.isCustom),
-                      displayName: dm.displayName,
-                      supportsThinking: dm.supportsThinking,
-                      supportsVision: dm.supportsVision,
-                      thinkingLevels: dm.thinkingLevels,
-                    });
-                    applyDashboard(res?.dashboard);
-                    showToast(isOn ? `已禁用 ${id}` : `已启用 ${id}`, 'ok');
-                  } catch (err) {
-                    showToast(`操作失败：${err.message}`, 'err');
-                  }
-                },
-                isOn ? 'bf-btn bf-btn-danger' : 'bf-btn bf-btn-primary',
-              ),
-            );
-            listEl.append(item);
+          const discWrap = el('div', 'bf-model-disc-list');
+          const renderDiscItems = () => {
+            discWrap.replaceChildren();
+            const dq = String(state.discSearchByScope[p.scopeKey] || '').trim().toLowerCase();
+            const filteredDisc = dq
+              ? discovered.filter((dm) => `${dm.id || ''} ${dm.displayName || ''}`.toLowerCase().includes(dq))
+              : discovered;
+            for (const dm of filteredDisc.slice(0, 120)) {
+              const item = el('div', 'bf-model-disc-item');
+              const id = dm.id || dm.modelId || dm.name;
+              item.append(el('span', '', dm.displayName && dm.displayName !== id ? `${dm.displayName} (${id})` : id));
+              const isOn = enabledIds.has(id);
+              item.append(
+                btn(
+                  isOn ? '已启用' : '启用',
+                  async () => {
+                    try {
+                      const res = await callTool('bifrost_toggle_model', {
+                        scopeKey: p.scopeKey,
+                        modelId: id,
+                        enabled: !isOn,
+                        isCustom: Boolean(p.isCustom),
+                        displayName: dm.displayName,
+                        supportsThinking: dm.supportsThinking,
+                        supportsVision: dm.supportsVision,
+                        thinkingLevels: dm.thinkingLevels,
+                      });
+                      applyDashboard(res?.dashboard);
+                      showToast(isOn ? `已禁用 ${id}` : `已启用 ${id}`, 'ok');
+                    } catch (err) {
+                      showToast(`操作失败：${err.message}`, 'err');
+                    }
+                  },
+                  isOn ? 'bf-btn bf-btn-danger' : 'bf-btn bf-btn-primary',
+                ),
+              );
+              discWrap.append(item);
+            }
+          };
+          if (discovered.length > 8) {
+            const discSearch = el('input', 'bf-input');
+            discSearch.type = 'search';
+            discSearch.placeholder = `筛选已发现的 ${discovered.length} 个模型...`;
+            discSearch.value = state.discSearchByScope[p.scopeKey] || '';
+            discSearch.addEventListener('input', () => {
+              state.discSearchByScope[p.scopeKey] = discSearch.value;
+              renderDiscItems();
+            });
+            card.append(discSearch);
           }
-          card.append(listEl);
+          renderDiscItems();
+          card.append(discWrap);
         }
       }
       listWrap.append(card);
