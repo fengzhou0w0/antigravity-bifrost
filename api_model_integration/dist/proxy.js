@@ -68,7 +68,6 @@ let stoppingProxy = null;
 let serviceDataDirectory;
 const DEFAULT_SHUTDOWN_GRACE_MS = 1500;
 let shutdownGraceMs = DEFAULT_SHUTDOWN_GRACE_MS;
-let cloudCodeRouting;
 let lastNativeCloudCodeCatalog;
 let lastCatalogEnabledRoleCandidates;
 let lastOrchestratorRoleLog = '';
@@ -109,7 +108,6 @@ function rejectDuringShutdown(res) {
 const shared_1 = require("./proxy/shared");
 // Model configuration & capability detection
 const modelUtils_1 = require("./proxy/modelUtils");
-const cloudCodeRouting_1 = require("./proxy/cloudCodeRouting");
 const modelCatalog_1 = require("./proxy/modelCatalog");
 const modelIdentity_1 = require("./modelIdentity");
 const configLoader_1 = require("./hermes/configLoader");
@@ -648,31 +646,7 @@ function forwardCloudCodeExperiments(req, res, body, targetUrl, roleIds) {
     googleReq.end();
 }
 function proxyToGoogle(req, res, reqBody, nativeSubagent) {
-    const generation = req.url.includes('generateContent') || req.url.includes('streamGenerateContent');
-    const cloudCode = req.url.includes('v1internal') || req.url.includes('daily-cloudcode');
-    if (!cloudCodeRouting || !cloudCode || !generation) {
-        forwardToGoogle(req, res, reqBody, nativeSubagent);
-        return;
-    }
-    const controller = new AbortController();
-    const cancel = () => controller.abort();
-    res.once('close', cancel);
-    void cloudCodeRouting
-        .resolveForGeneration(req.headers, reqBody, controller.signal)
-        .then((origin) => {
-        if (!res.destroyed && !res.writableEnded)
-            forwardToGoogle(req, res, reqBody, nativeSubagent, origin);
-    })
-        .catch(() => {
-        if (res.destroyed || res.writableEnded)
-            return;
-        electron_log_1.default.warn('[Proxy] Could not determine the native Cloud Code account route.');
-        res.writeHead(502, { 'Content-Type': 'application/json' });
-        res.end(JSON.stringify({
-            error: { message: 'Could not determine the native Cloud Code account route. Please retry.' },
-        }));
-    })
-        .finally(() => res.off('close', cancel));
+    forwardToGoogle(req, res, reqBody, nativeSubagent);
 }
 const CLOUD_CODE_SIGNATURE_SENTINEL = 'skip_thought_signature_validator';
 const ANTHROPIC_OMITTED_THINKING_PLACEHOLDER = '[thinking omitted]';
@@ -1176,7 +1150,7 @@ function forwardToGoogle(req, res, reqBody, nativeSubagent, cloudCodeOrigin, ret
         }
     }
     const targetUrl = isCloudCodeUrl
-        ? cloudCodeOrigin || cloudCodeRouting?.resolve(req.headers) || 'https://daily-cloudcode-pa.googleapis.com'
+        ? cloudCodeOrigin || 'https://daily-cloudcode-pa.googleapis.com'
         : 'https://generativelanguage.googleapis.com';
     const parsedUrl = new URL(req.url, targetUrl);
     const headers = forwardingHeaders(req.headers);
@@ -1350,14 +1324,6 @@ function forwardToGoogle(req, res, reqBody, nativeSubagent, cloudCodeOrigin, ret
                 }
                 electron_log_1.default.info(`[Proxy] Response for ${redactUrlForLog(req.url)} (status: ${proxyRes.statusCode}, encoding: ${encoding}, length: ${text.length})`);
                 // P0-3: Response body content is NOT logged to disk. Only metadata.
-                if (cloudCodeRouting && parsedUrl.pathname === '/v1internal:loadCodeAssist') {
-                    try {
-                        cloudCodeRouting.observe(req.headers, proxyRes.statusCode || 500, JSON.parse(text));
-                    }
-                    catch {
-                        /* Invalid responses must not change the account's upstream routing. */
-                    }
-                }
                 const proxyHost = req.headers.host || 'localhost';
                 text = text.replace(/https:(\/\/)daily-cloudcode-pa\.googleapis\.com/g, `http:$1${proxyHost}`);
                 text = text.replace(/https:(\/\/)cloudcode-pa\.googleapis\.com/g, `http:$1${proxyHost}`);
@@ -1892,25 +1858,7 @@ function handleRequest(req, res) {
                     return;
                 }
             }
-            const routing = cloudCodeRouting;
-            if (!routing) {
-                forwardCloudCodeCatalog(req, res, fullBody, 'https://daily-cloudcode-pa.googleapis.com');
-                return;
-            }
-            // Ask Google for the catalog on the same account endpoint as generation. Without a
-            // known route (for example after a proxy restart) a daily-tier account would be sent
-            // to production and could lose its native models. A failed lookup keeps the old default.
-            const controller = new AbortController();
-            const cancel = () => controller.abort();
-            res.once('close', cancel);
-            void routing
-                .resolveForGeneration(req.headers, fullBody, controller.signal)
-                .catch(() => routing.resolve(req.headers))
-                .then((origin) => {
-                res.off('close', cancel);
-                if (!res.destroyed && !res.writableEnded)
-                    forwardCloudCodeCatalog(req, res, fullBody, origin);
-            });
+            forwardCloudCodeCatalog(req, res, fullBody, 'https://daily-cloudcode-pa.googleapis.com');
             return;
         }
         // 1b. Expose opted-in custom models to the native Orchestrator/Executor pickers.
@@ -1918,23 +1866,7 @@ function handleRequest(req, res) {
             const roleIds = optedInOrchestratorRoleIds();
             if (roleIds.orchestrators.length > 0 || roleIds.executors.length > 0) {
                 electron_log_1.default.info('[Proxy] Intercepting listExperiments request for opted-in Orchestrator/Executor roles');
-                const routing = cloudCodeRouting;
-                if (!routing) {
-                    forwardCloudCodeExperiments(req, res, fullBody, 'https://daily-cloudcode-pa.googleapis.com', roleIds);
-                    return;
-                }
-                const controller = new AbortController();
-                const cancel = () => controller.abort();
-                res.once('close', cancel);
-                void routing
-                    .resolveForGeneration(req.headers, fullBody, controller.signal)
-                    .catch(() => routing.resolve(req.headers))
-                    .then((origin) => {
-                    res.off('close', cancel);
-                    if (!res.destroyed && !res.writableEnded) {
-                        forwardCloudCodeExperiments(req, res, fullBody, origin, roleIds);
-                    }
-                });
+                forwardCloudCodeExperiments(req, res, fullBody, 'https://daily-cloudcode-pa.googleapis.com', roleIds);
                 return;
             }
         }
@@ -2164,7 +2096,6 @@ async function startProxy(options = {}) {
     serviceDataDirectory = options.dataDirectory ? path.resolve(options.dataDirectory) : undefined;
     languageServerRoutingEnabled = options.allowLanguageServerRouting !== false;
     shutdownGraceMs = options.shutdownGraceMs ?? DEFAULT_SHUTDOWN_GRACE_MS;
-    cloudCodeRouting = options.ideCloudCodeRouting ? new cloudCodeRouting_1.CloudCodeRouting() : undefined;
     // eslint-disable-next-line @typescript-eslint/no-require-imports, @typescript-eslint/no-var-requires
     const requiredPort = options.port ?? (0, listen_1.getRequiredProxyPort)(require('electron').app.getAppPath());
     const newServer = http.createServer((req, res) => {
@@ -2212,7 +2143,6 @@ function stopProxy() {
         }
         (0, shared_1.stopCleanupInterval)();
         (0, customRequest_1.stopCustomRequests)();
-        cloudCodeRouting?.clear();
         anthropicStripThinkingSessions.clear();
         (0, configLoader_1.invalidateHermesModelsCache)?.();
         lastNativeCloudCodeCatalog = undefined;

@@ -25,7 +25,6 @@ const dependencies: Record<string, unknown> = {
   'electron-log': { info: vi.fn(), error: vi.fn(), warn: vi.fn() },
   './proxy/shared': { startCleanupInterval: vi.fn(), stopCleanupInterval: vi.fn() },
   './proxy/modelUtils': {},
-  './proxy/cloudCodeRouting': {},
   './proxy/modelCatalog': {},
   './modelIdentity': {},
   './hermes/configLoader': { loadHermesModels: () => ({ models: [], redactedModels: [], warnings: [] }) },

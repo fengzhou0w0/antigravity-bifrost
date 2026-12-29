@@ -77,7 +77,6 @@ async function fixture(models: CustomModel[]) {
     './proxy/subagentRouting': subagentRoutingModule,
     './proxy/subagentModels': subagentModels,
     './proxy/nativeSubagentResponse': nativeSubagentResponse,
-    './proxy/cloudCodeRouting': {},
     './modelIdentity': modelIdentity,
     './hermes/configLoader': { loadHermesModels: () => ({ models, redactedModels: [], warnings: [] }) },
     './proxy/customRequest': customRequest,

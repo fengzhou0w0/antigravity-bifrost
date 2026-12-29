@@ -13,7 +13,6 @@ import { pathToFileURL } from 'node:url';
 import { runInNewContext } from 'node:vm';
 import ts from 'typescript';
 import { listenProxy } from '../proxy/listen';
-import { CloudCodeRouting } from '../proxy/cloudCodeRouting';
 import * as modelCatalog from '../proxy/modelCatalog';
 import * as modelIdentity from '../modelIdentity';
 import * as customRequest from '../proxy/customRequest';
@@ -48,8 +47,8 @@ async function serve(handler: http.RequestListener): Promise<string> {
 
 async function fixture(
   upstream: string,
-  ideCloudCodeRouting = false,
-  lookup?: ConstructorParameters<typeof CloudCodeRouting>[1],
+  _ideCloudCodeRouting = false,
+  _lookup?: unknown,
   shutdownGraceMs?: number,
   models: Record<string, unknown>[] = [],
 ) {
@@ -108,13 +107,6 @@ async function fixture(
     './proxy/subagentRouting': subagentRoutingModule,
     './proxy/subagentModels': subagentModels,
     './proxy/nativeSubagentResponse': nativeSubagentResponse,
-    './proxy/cloudCodeRouting': {
-      CloudCodeRouting: class extends CloudCodeRouting {
-        constructor() {
-          super(Date.now, lookup);
-        }
-      },
-    },
     './proxy/customRequest': customRequest,
     './proxy/loopbackSecurity': loopbackSecurity,
     './proxy/listen': {
@@ -141,7 +133,7 @@ async function fixture(
   });
   proxies.push(module.exports);
   return {
-    url: `http://127.0.0.1:${await module.exports.startProxy({ dataDirectory: directory, ideCloudCodeRouting, shutdownGraceMs })}`,
+    url: `http://127.0.0.1:${await module.exports.startProxy({ dataDirectory: directory, shutdownGraceMs })}`,
     forwarded,
     keepAliveCalls,
     log,
@@ -599,32 +591,6 @@ describe('buffered Google metadata forwarding', () => {
     }
   });
 
-  it('discovers a signed-in caller before forwarding exactly one native generation unchanged', async () => {
-    const bodies: string[] = [];
-    const upstream = await serve((request, response) => {
-      let body = '';
-      request.setEncoding('utf8');
-      request.on('data', (chunk) => (body += chunk));
-      request.on('end', () => {
-        bodies.push(body);
-        response.writeHead(200, { 'content-type': 'application/json' });
-        response.end('{"candidates":[]}');
-      });
-    });
-    const lookup = vi.fn().mockResolvedValue({ status: 200, body: { paidTier: { usesGcpTos: false } } });
-    const proxy = await fixture(upstream, true, lookup);
-    const body = JSON.stringify({ model: 'gemini-native', project: 'same-project', request: { contents: [] } });
-    const result = await post(proxy.url + '/v1internal:streamGenerateContent', body, true);
-    expect(result.status).toBe(200);
-    expect(bodies).toEqual([body]);
-    expect(lookup).toHaveBeenCalledTimes(1);
-    expect(proxy.forwarded).toHaveLength(1);
-    expect(proxy.forwarded[0].target).toBe(
-      'https://daily-cloudcode-pa.googleapis.com/v1internal:streamGenerateContent',
-    );
-    expect(proxy.forwarded[0].headers.authorization).toBe('Bearer forwarding-fixture-token');
-  });
-
   it('preserves valid native thoughtSignature on Cloud Code tool calls and stamps skip sentinel only on unsigned calls', async () => {
     const bodies: Record<string, unknown>[] = [];
     const upstream = await serve((request, response) => {
@@ -708,61 +674,6 @@ describe('buffered Google metadata forwarding', () => {
     const secondContents = (bodies[1].request as { contents: { parts: Record<string, unknown>[] }[] }).contents;
     expect(secondContents[0].parts[0]).toEqual({ text: 'argon thinking' });
     expect(secondContents[0].parts[1].thoughtSignature).toBe('skip_thought_signature_validator');
-  });
-
-  it('reports a failed route lookup without sending generation to an assumed account endpoint', async () => {
-    const upstream = await serve((_request, response) => response.end('unexpected generation'));
-    const proxy = await fixture(upstream, true, async () => ({
-      status: 429,
-      body: { error: { status: 'RESOURCE_EXHAUSTED' } },
-    }));
-    const result = await post(proxy.url + '/v1internal:streamGenerateContent', '{"model":"native"}', true);
-    expect(result.status).toBe(502);
-    expect(result.body.toString()).toContain('Could not determine the native Cloud Code account route');
-    expect(proxy.forwarded).toEqual([]);
-  });
-
-  it('looks up an unknown account route before forwarding the native model catalog', async () => {
-    const upstream = await serve((request, response) => {
-      request.resume();
-      request.on('end', () => {
-        response.writeHead(200, { 'content-type': 'application/json' });
-        response.end(JSON.stringify({ models: { 'native-fixture': { displayName: 'Native fixture' } } }));
-      });
-    });
-    const lookup = vi.fn().mockResolvedValue({ status: 200, body: { paidTier: { usesGcpTos: false } } });
-    const proxy = await fixture(upstream, true, lookup);
-    for (let attempt = 0; attempt < 2; attempt++) {
-      const result = await post(proxy.url + '/v1internal:fetchAvailableModels', '{"project":"same-project"}', false);
-      expect(result.status).toBe(200);
-      expect(JSON.parse(result.body.toString('utf8'))).toMatchObject({
-        models: { 'native-fixture': { displayName: 'Native fixture' } },
-      });
-    }
-    expect(lookup).toHaveBeenCalledTimes(1);
-    expect(proxy.forwarded.map((entry) => entry.target)).toEqual([
-      'https://daily-cloudcode-pa.googleapis.com/v1internal:fetchAvailableModels',
-      'https://daily-cloudcode-pa.googleapis.com/v1internal:fetchAvailableModels',
-    ]);
-  });
-
-  it('still forwards the native model catalog when the account route lookup fails', async () => {
-    const upstream = await serve((request, response) => {
-      request.resume();
-      request.on('end', () => {
-        response.writeHead(200, { 'content-type': 'application/json' });
-        response.end(JSON.stringify({ models: { 'native-fixture': { displayName: 'Native fixture' } } }));
-      });
-    });
-    const proxy = await fixture(upstream, true, async () => {
-      throw new Error('lookup unavailable');
-    });
-    const result = await post(proxy.url + '/v1internal:fetchAvailableModels', '{}', false);
-    expect(result.status).toBe(200);
-    expect(JSON.parse(result.body.toString('utf8'))).toMatchObject({ models: { 'native-fixture': {} } });
-    expect(proxy.forwarded.map((entry) => entry.target)).toEqual([
-      'https://cloudcode-pa.googleapis.com/v1internal:fetchAvailableModels',
-    ]);
   });
 
   it('logs why the native model catalog is missing instead of failing silently', async () => {
@@ -859,60 +770,6 @@ describe('buffered Google metadata forwarding', () => {
     expect(genRes.status).toBe(200);
     expect(genRes.body.toString('utf8')).toContain('"text":"ok"');
     expect(genCalls).toBe(2);
-  });
-
-  it('preserves the IDE tier route across metadata and model-catalog requests', async () => {
-    let loadCalls = 0;
-    const received: { path: string; authorization?: string; host?: string }[] = [];
-    const upstream = await serve((request, response) => {
-      request.resume();
-      request.on('end', () => {
-        received.push({
-          path: request.url || '',
-          authorization: request.headers.authorization,
-          host: request.headers.host,
-        });
-        const body =
-          request.url === '/v1internal:loadCodeAssist'
-            ? { paidTier: { usesGcpTos: ++loadCalls === 2 } }
-            : { models: {}, agentModelSorts: [] };
-        response.writeHead(200, { 'content-type': 'application/json' });
-        response.end(JSON.stringify(body));
-      });
-    });
-    const proxy = await fixture(upstream, true);
-    const paths = [
-      '/v1internal:loadCodeAssist',
-      '/v1internal:fetchAvailableModels',
-      '/v1internal:loadCodeAssist',
-      '/v1internal:fetchAvailableModels',
-    ];
-    for (const endpoint of paths) {
-      const result = await post(proxy.url + endpoint, '{}', true);
-      expect(result.status).toBe(200);
-      expect(JSON.parse(result.body.toString('utf8'))).toBeTypeOf('object');
-    }
-    const hosts = [
-      'cloudcode-pa.googleapis.com',
-      'daily-cloudcode-pa.googleapis.com',
-      'daily-cloudcode-pa.googleapis.com',
-      'cloudcode-pa.googleapis.com',
-    ];
-    expect(proxy.forwarded.map((entry) => entry.target)).toEqual(
-      paths.map((endpoint, index) => `https://${hosts[index]}${endpoint}`),
-    );
-    expect(received).toEqual(
-      paths.map((endpoint, index) => ({
-        path: endpoint,
-        host: hosts[index],
-        authorization: 'Bearer forwarding-fixture-token',
-      })),
-    );
-    for (const entry of proxy.forwarded) {
-      expect(entry.headers.host).toBe(new URL(entry.target).host);
-      expect(entry.headers.authorization).toBe('Bearer forwarding-fixture-token');
-      expect(entry.headers['transfer-encoding']).toBeUndefined();
-    }
   });
 
   it.each([false, true].flatMap((gzip) => [false, true].map((chunkedRequest) => ({ gzip, chunkedRequest }))))(
@@ -1084,33 +941,40 @@ describe('buffered Google metadata forwarding', () => {
   });
 
   it('uses a fresh unpooled socket with 15s TCP keep-alive for native generation while leaving metadata pooled', async () => {
-    const upstream = await serve((request, response) => {
-      request.resume();
-      request.on('end', () => {
-        response.writeHead(200, { 'content-type': 'application/json' });
-        response.end('{"candidates":[{"content":{"role":"model","parts":[{"text":"fresh-ok"}]}}]}');
+    const previousEnvProxy = process.env.NODE_USE_ENV_PROXY;
+    process.env.NODE_USE_ENV_PROXY = '0';
+    try {
+      const upstream = await serve((request, response) => {
+        request.resume();
+        request.on('end', () => {
+          response.writeHead(200, { 'content-type': 'application/json' });
+          response.end('{"candidates":[{"content":{"role":"model","parts":[{"text":"fresh-ok"}]}}]}');
+        });
       });
-    });
-    const proxy = await fixture(upstream);
+      const proxy = await fixture(upstream);
 
-    const metaRes = await post(`${proxy.url}/v1internal:loadCodeAssist`, '{}', false);
-    expect(metaRes.status).toBe(200);
+      const metaRes = await post(`${proxy.url}/v1internal:loadCodeAssist`, '{}', false);
+      expect(metaRes.status).toBe(200);
 
-    const genRes = await post(
-      `${proxy.url}/v1internal:streamGenerateContent?alt=sse`,
-      '{"model":"gemini-4-neon-high","request":{"contents":[]}}',
-      false,
-    );
-    expect(genRes.status).toBe(200);
-    expect(genRes.body.toString('utf8')).toContain('fresh-ok');
+      const genRes = await post(
+        `${proxy.url}/v1internal:streamGenerateContent?alt=sse`,
+        '{"model":"gemini-4-neon-high","request":{"contents":[]}}',
+        false,
+      );
+      expect(genRes.status).toBe(200);
+      expect(genRes.body.toString('utf8')).toContain('fresh-ok');
 
-    expect(proxy.forwarded).toHaveLength(2);
-    expect(proxy.forwarded[0].agent).toBeUndefined();
-    expect(proxy.forwarded[1].agent).toBe(false);
-    expect(proxy.keepAliveCalls.filter(([enable, delay]) => enable && delay === 15_000)).toEqual([
-      [true, 15_000],
-      [true, 15_000],
-    ]);
+      expect(proxy.forwarded).toHaveLength(2);
+      expect(proxy.forwarded[0].agent).toBeUndefined();
+      expect(proxy.forwarded[1].agent).toBe(false);
+      expect(proxy.keepAliveCalls.filter(([enable, delay]) => enable && delay === 15_000)).toEqual([
+        [true, 15_000],
+        [true, 15_000],
+      ]);
+    } finally {
+      if (previousEnvProxy === undefined) delete process.env.NODE_USE_ENV_PROXY;
+      else process.env.NODE_USE_ENV_PROXY = previousEnvProxy;
+    }
   });
 
   it('omits agent: false for native generation when NODE_USE_ENV_PROXY=1 and keeps it when NODE_USE_ENV_PROXY=0', async () => {

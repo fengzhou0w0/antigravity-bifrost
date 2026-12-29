@@ -58,8 +58,6 @@ export interface ProxyStartOptions {
     allowLanguageServerRouting?: boolean;
     /** Bound draining of unfinished requests on shutdown (default 1500 ms). */
     shutdownGraceMs?: number;
-    /** IDE account bootstrap uses PROD, then the account's declared Cloud Code tier. */
-    ideCloudCodeRouting?: boolean;
 }
 import { type HermesConfigSnapshot } from './hermes/configLoader';
 /** Registered by the desktop with its own live language-server port getter. */

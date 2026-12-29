@@ -8,7 +8,6 @@ import * as zlib from 'node:zlib';
 import ts from 'typescript';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import * as modelIdentity from '../modelIdentity';
-import { CloudCodeRouting } from '../proxy/cloudCodeRouting';
 import * as customRequest from '../proxy/customRequest';
 import { listenProxy } from '../proxy/listen';
 import * as loopbackSecurity from '../proxy/loopbackSecurity';
@@ -507,7 +506,6 @@ async function createProxyFixture(upstream: string) {
     './proxy/subagentRouting': subagentRoutingModule,
     './proxy/subagentModels': subagentModels,
     './proxy/nativeSubagentResponse': nativeSubagentResponse,
-    './proxy/cloudCodeRouting': { CloudCodeRouting },
     './proxy/customRequest': customRequest,
     './proxy/loopbackSecurity': loopbackSecurity,
     './proxy/listen': {

@@ -91,7 +91,6 @@ function fixture(fixed = true) {
     './proxy/subagentRouting': subagentRoutingModule,
     './proxy/subagentModels': subagentModels,
     './proxy/nativeSubagentResponse': nativeSubagentResponse,
-    './proxy/cloudCodeRouting': {},
     './modelIdentity': {},
     './hermes/configLoader': { loadHermesModels: () => ({ models: [], redactedModels: [], warnings: [] }) },
     './proxy/customRequest': { stopCustomRequests: vi.fn(), getProxyMetrics: () => ({ requests: 0 }) },

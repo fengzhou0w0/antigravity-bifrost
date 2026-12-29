@@ -16,7 +16,6 @@ const STATE_DIR = '.antigravity-model-patch';
 const HASH = /^[a-f0-9]{64}$/;
 export const REQUIRED_BUILD_FILES = [
   'desktop.js',
-  'browserTranslate.js',
   'customPreload.js',
   'customIpc.js',
   'modelIdentity.js',
@@ -50,7 +49,6 @@ export const REQUIRED_BUILD_FILES = [
   'proxy/loopbackSecurity.js',
   'proxy/modelUtils.js',
   'proxy/modelCatalog.js',
-  'proxy/cloudCodeRouting.js',
   'proxy/translators/utils.js',
   'proxy/translators/images.js',
 ];

@@ -10,7 +10,6 @@ import { runInNewContext } from 'node:vm';
 import ts from 'typescript';
 import type { CustomModel, ProxyStartOptions } from '../proxy';
 import { listenProxy } from '../proxy/listen';
-import { CloudCodeRouting } from '../proxy/cloudCodeRouting';
 import * as modelCatalog from '../proxy/modelCatalog';
 import * as modelIdentity from '../modelIdentity';
 import * as modelUtils from '../proxy/modelUtils';
@@ -91,7 +90,6 @@ async function fixture(models: CustomModel[], fallback: string) {
     './proxy/modelCatalog': modelCatalog,
     './modelIdentity': modelIdentity,
     './hermes/configLoader': { loadHermesModels: () => ({ models: models.map((model) => ({ ...model })), redactedModels: [], warnings: [] }) },
-    './proxy/cloudCodeRouting': { CloudCodeRouting },
     './proxy/subagentRouting': subagentRouting,
     './proxy/subagentModels': subagentModels,
     './proxy/nativeSubagentResponse': nativeSubagentResponse,

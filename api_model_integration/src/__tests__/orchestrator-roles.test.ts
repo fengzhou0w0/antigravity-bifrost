@@ -8,7 +8,6 @@ import { tmpdir } from 'node:os';
 import { runInNewContext } from 'node:vm';
 import ts from 'typescript';
 import { listenProxy } from '../proxy/listen';
-import { CloudCodeRouting } from '../proxy/cloudCodeRouting';
 import {
   DEFAULT_NATIVE_ORCHESTRATOR_ROLES,
   EXTRA_NATIVE_ORCHESTRATOR_ROLES,
@@ -68,8 +67,8 @@ async function serve(handler: http.RequestListener): Promise<string> {
 async function proxyFixture(
   upstream: string,
   models: Record<string, unknown>[],
-  ideCloudCodeRouting = false,
-  lookup?: ConstructorParameters<typeof CloudCodeRouting>[1],
+  _ideCloudCodeRouting = false,
+  _lookup?: unknown,
 ) {
   const directory = makeTempDir();
   const forwarded: { target: string; headers: http.OutgoingHttpHeaders }[] = [];
@@ -114,13 +113,6 @@ async function proxyFixture(
     './proxy/subagentRouting': subagentRoutingModule,
     './proxy/subagentModels': subagentModels,
     './proxy/nativeSubagentResponse': nativeSubagentResponse,
-    './proxy/cloudCodeRouting': {
-      CloudCodeRouting: class extends CloudCodeRouting {
-        constructor() {
-          super(Date.now, lookup);
-        }
-      },
-    },
     './proxy/customRequest': customRequest,
     './proxy/loopbackSecurity': loopbackSecurity,
     './proxy/listen': {
@@ -147,7 +139,7 @@ async function proxyFixture(
   });
   proxies.push(module.exports);
   return {
-    url: `http://127.0.0.1:${await module.exports.startProxy({ dataDirectory: directory, ideCloudCodeRouting })}`,
+    url: `http://127.0.0.1:${await module.exports.startProxy({ dataDirectory: directory })}`,
     directory,
     forwarded,
     log,
@@ -568,8 +560,8 @@ describe('Cloud Code /v1internal:listExperiments proxy boundary', () => {
     expect(proxy.log.error).not.toHaveBeenCalled();
 
     expect(proxy.forwarded.map((entry) => entry.target)).toEqual([
-      'https://cloudcode-pa.googleapis.com/v1internal:fetchAvailableModels',
-      'https://cloudcode-pa.googleapis.com/v1internal:listExperiments',
+      'https://daily-cloudcode-pa.googleapis.com/v1internal:fetchAvailableModels',
+      'https://daily-cloudcode-pa.googleapis.com/v1internal:listExperiments',
     ]);
     expect(proxy.forwarded[1].headers['accept-encoding']).toBeUndefined();
 

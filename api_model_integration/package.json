@@ -1,8 +1,8 @@
 {
-  "name": "antigravity",
-  "productName": "Antigravity",
-  "version": "2.0.1",
-  "description": "Antigravity - Agentic Desktop Application",
+  "name": "antigravity-bifrost",
+  "productName": "Antigravity Bifrost",
+  "version": "2.43.1-bifrost.1",
+  "description": "Lean, upstream-syncable Antigravity custom-model proxy & UI patch powered by Electron net.fetch",
   "homepage": "https://antigravity.google",
   "author": {
     "name": "Google",
@@ -31,10 +31,7 @@
     "patch:restore": "node scripts/deploy.mjs --restore"
   },
   "dependencies": {
-    "chrome-devtools-mcp": "^1.12.0",
-    "electron-log": "^5.4.3",
-    "electron-updater": "^6.8.11",
-    "shell-env": "^4.0.3"
+    "electron-log": "^5.4.3"
   },
   "devDependencies": {
     "@electron/asar": "4.3.0",

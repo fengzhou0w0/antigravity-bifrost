@@ -98,7 +98,6 @@ function requestModels(
     './proxy/subagentRouting': subagentRoutingModule,
     './proxy/subagentModels': subagentModels,
     './proxy/nativeSubagentResponse': nativeSubagentResponse,
-    './proxy/cloudCodeRouting': {},
     './modelIdentity': {
       allocateModelIdentities: (_directory: string, models: IdentityModel[], upstream?: unknown) =>
         allocateModelIdentities(identityDirectory, models, upstream),
