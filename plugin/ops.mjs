@@ -270,7 +270,7 @@ export async function pullAndBuild(repoRoot) {
   return { ok: true, updated: update.behind > 0, headBefore: update.headShort, remote: update.remoteShort };
 }
 
-function buildWindowsHelperScript({ mode, integrationDir, resourcesDir, exePath, logPath, resultPath, nodePath }) {
+export function buildWindowsHelperScript({ mode, integrationDir, resourcesDir, exePath, logPath, resultPath, nodePath }) {
   const deployArgs = mode === 'restore' ? "scripts/deploy.mjs --restore" : "scripts/deploy.mjs";
   const asarPath = resourcesDir ? path.join(resourcesDir, 'app.asar') : '';
   return `$ErrorActionPreference = 'Continue'
@@ -282,8 +282,8 @@ $exePath = '${(exePath || '').replace(/'/g, "''")}'
 $nodePath = '${nodePath.replace(/'/g, "''")}'
 $mode = '${mode}'
 
-Start-Sleep -Milliseconds 1500
 "=== AGY Bifrost $mode started $(Get-Date -Format o) ===" | Set-Content -Path $logPath -Encoding UTF8
+Start-Sleep -Milliseconds 1500
 
 # 1. Gracefully close Antigravity
 $procs = Get-Process -Name 'Antigravity' -ErrorAction SilentlyContinue
@@ -330,9 +330,70 @@ $summary | ConvertTo-Json -Depth 3 | Set-Content -Path $resultPath -Encoding UTF
 
 # 4. Relaunch Antigravity
 if ($exePath -and (Test-Path $exePath)) {
+  Remove-Item Env:ELECTRON_RUN_AS_NODE -ErrorAction SilentlyContinue
   Start-Process -FilePath $exePath
 }
 `;
+}
+
+export function resolveWindowsPowerShellExecutable() {
+  const candidate = path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
+  return fs.existsSync(candidate) ? candidate : 'powershell.exe';
+}
+
+export function launchWindowsDetachedScript(scriptPath, options = {}) {
+  const psExe = resolveWindowsPowerShellExecutable();
+  const timeoutMs = options.timeoutMs ?? 10000;
+  return new Promise((resolve) => {
+    let settled = false;
+    let stdout = '';
+    let stderr = '';
+    const finish = (result) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      resolve(result);
+    };
+    const launcher = spawn(
+      psExe,
+      [
+        '-NoProfile',
+        '-ExecutionPolicy',
+        'Bypass',
+        '-Command',
+        "$p = $env:BIFROST_OP_SCRIPT; $proc = Start-Process -FilePath $env:BIFROST_PS_EXE -WindowStyle Hidden -PassThru -ArgumentList @('-NoProfile','-ExecutionPolicy','Bypass','-File',('\"' + $p + '\"')); if (-not $proc -or -not $proc.Id) { throw 'Failed to start helper process' }; Write-Output $proc.Id",
+      ],
+      {
+        detached: false,
+        stdio: ['ignore', 'pipe', 'pipe'],
+        windowsHide: true,
+        env: { ...process.env, BIFROST_OP_SCRIPT: scriptPath, BIFROST_PS_EXE: psExe },
+      },
+    );
+    const timer = setTimeout(() => {
+      try {
+        launcher.kill();
+      } catch {}
+      finish({ ok: false, error: `启动后台部署脚本超时（${timeoutMs}ms）` });
+    }, timeoutMs);
+    launcher.stdout?.on('data', (chunk) => {
+      stdout += String(chunk);
+    });
+    launcher.stderr?.on('data', (chunk) => {
+      stderr += String(chunk);
+    });
+    launcher.on('error', (err) => {
+      finish({ ok: false, error: err instanceof Error ? err.message : String(err) });
+    });
+    launcher.on('exit', (code) => {
+      if (code !== 0) {
+        finish({ ok: false, error: stderr.trim() || `启动后台部署脚本失败（exit ${code}）` });
+        return;
+      }
+      const parsedPid = Number.parseInt(stdout.trim(), 10);
+      finish({ ok: true, pid: Number.isFinite(parsedPid) && parsedPid > 0 ? parsedPid : undefined });
+    });
+  });
 }
 
 function shQuote(value) {
@@ -489,13 +550,11 @@ export async function scheduleDetachedPatchOp(repoRoot, mode, options = {}) {
       nodePath: process.execPath,
     });
     fs.writeFileSync(scriptPath, script, 'utf8');
-    const child = spawn(
-      'powershell.exe',
-      ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', scriptPath],
-      { detached: true, stdio: 'ignore', windowsHide: true },
-    );
-    child.unref();
-    return { started: true, mode, logPath, resultPath };
+    const launch = await launchWindowsDetachedScript(scriptPath);
+    if (!launch.ok) {
+      return { started: false, step: 'launch', error: `启动后台部署脚本失败：${launch.error}` };
+    }
+    return { started: true, mode, pid: launch.pid, logPath, resultPath };
   }
 
   if (process.platform === 'darwin' || process.platform === 'linux') {

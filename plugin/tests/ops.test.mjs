@@ -5,7 +5,14 @@ import os from 'node:os';
 import path from 'node:path';
 import { describe, it } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { buildPosixHelperScript, redactLogLine, runDoctor, scheduleDetachedPatchOp } from '../ops.mjs';
+import {
+  buildPosixHelperScript,
+  buildWindowsHelperScript,
+  launchWindowsDetachedScript,
+  redactLogLine,
+  runDoctor,
+  scheduleDetachedPatchOp,
+} from '../ops.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -77,6 +84,59 @@ describe('plugin/ops', () => {
     assert.ok(linux.includes('scripts/deploy.mjs --restore'));
     assert.ok(linux.includes('env -u ELECTRON_RUN_AS_NODE nohup "$EXE_PATH"'));
     assert.ok(mac.includes('env -u ELECTRON_RUN_AS_NODE open -a "$EXE_PATH"'));
+  });
+
+  it('builds Windows helper scripts that log before sleeping and clear ELECTRON_RUN_AS_NODE', () => {
+    const deployScript = buildWindowsHelperScript({
+      mode: 'deploy',
+      integrationDir: 'C:\\repo\\api_model_integration',
+      resourcesDir: 'C:\\Program Files\\Antigravity\\resources',
+      exePath: 'C:\\Program Files\\Antigravity\\Antigravity.exe',
+      logPath: 'C:\\tmp\\last-op.log',
+      resultPath: 'C:\\tmp\\last-op.json',
+      nodePath: 'C:\\Program Files\\nodejs\\node.exe',
+    });
+    const logIdx = deployScript.indexOf('Set-Content -Path $logPath');
+    const sleepIdx = deployScript.indexOf('Start-Sleep -Milliseconds 1500');
+    assert.ok(logIdx > 0 && sleepIdx > logIdx, 'should write initial log before sleeping');
+    assert.ok(deployScript.includes('Remove-Item Env:ELECTRON_RUN_AS_NODE'));
+    assert.ok(deployScript.includes('scripts/deploy.mjs 2>&1'));
+    assert.ok(!deployScript.includes('scripts/deploy.mjs --restore'));
+
+    const restoreScript = buildWindowsHelperScript({
+      mode: 'restore',
+      integrationDir: 'C:\\repo\\api_model_integration',
+      resourcesDir: 'C:\\Program Files\\Antigravity\\resources',
+      exePath: 'C:\\Program Files\\Antigravity\\Antigravity.exe',
+      logPath: 'C:\\tmp\\last-op.log',
+      resultPath: 'C:\\tmp\\last-op.json',
+      nodePath: 'C:\\Program Files\\nodejs\\node.exe',
+    });
+    assert.ok(restoreScript.includes('scripts/deploy.mjs --restore 2>&1'));
+  });
+
+  it('launches a detached Windows PowerShell helper script in a spaced path', { skip: process.platform !== 'win32' }, async () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'bifrost win space-'));
+    try {
+      const scriptPath = path.join(tmp, 'run op.ps1');
+      const markerPath = path.join(tmp, 'done op.log');
+      fs.writeFileSync(
+        scriptPath,
+        `Start-Sleep -Milliseconds 300\n'HELPER_OK' | Set-Content -Path '${markerPath.replace(/'/g, "''")}' -Encoding UTF8\n`,
+        'utf8',
+      );
+      const launch = await launchWindowsDetachedScript(scriptPath);
+      assert.equal(launch.ok, true);
+      assert.ok(typeof launch.pid === 'number' && launch.pid > 0);
+      const deadline = Date.now() + 5000;
+      while (!fs.existsSync(markerPath) && Date.now() < deadline) {
+        await new Promise((r) => setTimeout(r, 150));
+      }
+      assert.equal(fs.existsSync(markerPath), true);
+      assert.match(fs.readFileSync(markerPath, 'utf8'), /HELPER_OK/);
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
   });
 });
 
