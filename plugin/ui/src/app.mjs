@@ -78,6 +78,7 @@ let state = {
   usageDraftByKey: {},
   usageReqSeq: 0,
   usageCredBusyKey: '',
+  usageDirty: false,
 };
 
 function el(tag, className = '', text = '') {
@@ -855,6 +856,9 @@ function renderProviders(root) {
                 };
                 if (revealed && urlIn.value.trim()) payload.baseUrl = urlIn.value.trim();
                 const res = await callTool('bifrost_save_credentials', payload);
+                state.usageReqSeq += 1;
+                state.usageLoading = false;
+                state.usageDirty = true;
                 applyDashboard(res?.dashboard);
                 showToast('已保存凭据', 'ok');
               } catch (err) {
@@ -896,6 +900,9 @@ function renderProviders(root) {
                       isCustom: Boolean(p.isCustom),
                       clearApiKey: true,
                     });
+                    state.usageReqSeq += 1;
+                    state.usageLoading = false;
+                    state.usageDirty = true;
                     applyDashboard(res?.dashboard);
                     showToast('已清除密钥', 'ok');
                   } catch (err) {
@@ -1333,6 +1340,7 @@ async function loadUsage(force = false) {
     const data = await callTool('bifrost_get_usage', { force });
     if (seq !== state.usageReqSeq) return;
     state.usage = data;
+    state.usageDirty = false;
     if (state.activeTab === 'usage') {
       startUsageAutoRefresh(data?.refreshIntervalMs);
     }
@@ -1351,7 +1359,6 @@ async function loadUsage(force = false) {
 
 const CREDENTIAL_LABELS = {
   XIAOMI_MIMO_CONSOLE_COOKIE: '小米 MiMo 控制台 Cookie（约 24 小时有效）',
-  OPENCODE_GO_API_KEY: 'OpenCode Go API Key',
 };
 
 function isUsageCredentialConfigured(keyName) {
@@ -1617,7 +1624,7 @@ function renderUsage(root) {
 
     const editableKeys = Array.isArray(state.usage?.editableCredentialKeys)
       ? state.usage.editableCredentialKeys
-      : ['XIAOMI_MIMO_CONSOLE_COOKIE', 'OPENCODE_GO_API_KEY'];
+      : ['XIAOMI_MIMO_CONSOLE_COOKIE'];
     toolbarCard.append(el('div', 'bf-muted', '独立凭据配置（写入 ~/.gemini/antigravity/.env，保存后立即清空输入框）'));
     for (const keyName of editableKeys) {
       const owner = providers.find((p) => p.editableCredentialKey === keyName);
@@ -1676,8 +1683,11 @@ function bindStaticEvents() {
       const nextTab = tabBtn.dataset.tab || 'overview';
       state.activeTab = nextTab;
       if (nextTab === 'usage') {
-        if (!state.usage && !state.usageLoading) void loadUsage(false);
-        else startUsageAutoRefresh(state.usage?.refreshIntervalMs);
+        if ((!state.usage || state.usageDirty) && !state.usageLoading) {
+          void loadUsage(state.usageDirty);
+        } else {
+          startUsageAutoRefresh(state.usage?.refreshIntervalMs);
+        }
       } else {
         stopUsageAutoRefresh();
       }

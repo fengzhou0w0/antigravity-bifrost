@@ -360,6 +360,7 @@ export function createBifrostMcpServer() {
           apiMode,
         });
         const liveRefresh = await triggerLiveModelRefresh();
+        usageTracker.invalidate();
         const dashboard = await buildDashboardSnapshot();
         return jsonToolResult('已保存提供方凭据', { success: true, liveRefresh, dashboard });
       } catch (err) {

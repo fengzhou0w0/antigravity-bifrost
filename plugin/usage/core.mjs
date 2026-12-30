@@ -24,7 +24,6 @@ const DEFAULT_STALE_WINDOW_MS = 10 * 60_000;
 
 export const USAGE_CREDENTIAL_WHITELIST = Object.freeze([
   'XIAOMI_MIMO_CONSOLE_COOKIE',
-  'OPENCODE_GO_API_KEY',
 ]);
 
 const require = createRequire(import.meta.url);

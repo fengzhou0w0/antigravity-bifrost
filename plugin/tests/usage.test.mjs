@@ -172,20 +172,21 @@ describe('plugin/usage/core', () => {
     const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'bifrost-usage-env-'));
     try {
       const envPath = path.join(tmp, '.env');
-      fs.writeFileSync(envPath, '# keep comment\r\nDEEPSEEK_API_KEY=sk-keep\r\nOPENCODE_GO_API_KEY=old\r\n', 'utf8');
+      fs.writeFileSync(envPath, '# keep comment\r\nDEEPSEEK_API_KEY=sk-keep\r\nXIAOMI_MIMO_CONSOLE_COOKIE=old\r\n', 'utf8');
       assert.throws(() => saveUsageCredential(tmp, 'DEEPSEEK_API_KEY', { value: 'evil' }), /不允许/);
+      assert.throws(() => saveUsageCredential(tmp, 'OPENCODE_GO_API_KEY', { value: 'evil' }), /不允许/);
 
-      saveUsageCredential(tmp, 'OPENCODE_GO_API_KEY', { value: 'new-go-key' });
+      saveUsageCredential(tmp, 'XIAOMI_MIMO_CONSOLE_COOKIE', { value: 'new-cookie-val' });
       const content1 = fs.readFileSync(envPath, 'utf8');
       assert.ok(content1.includes('# keep comment\r\n'));
       assert.ok(content1.includes('DEEPSEEK_API_KEY=sk-keep\r\n'));
-      assert.ok(content1.includes('OPENCODE_GO_API_KEY=new-go-key\r\n'));
+      assert.ok(content1.includes('XIAOMI_MIMO_CONSOLE_COOKIE=new-cookie-val\r\n'));
       assert.ok(!content1.includes('old'));
 
-      saveUsageCredential(tmp, 'OPENCODE_GO_API_KEY', { clear: true });
+      saveUsageCredential(tmp, 'XIAOMI_MIMO_CONSOLE_COOKIE', { clear: true });
       const content2 = fs.readFileSync(envPath, 'utf8');
       assert.ok(content2.includes('DEEPSEEK_API_KEY=sk-keep'));
-      assert.ok(!content2.includes('OPENCODE_GO_API_KEY='));
+      assert.ok(!content2.includes('XIAOMI_MIMO_CONSOLE_COOKIE='));
     } finally {
       fs.rmSync(tmp, { recursive: true, force: true });
     }

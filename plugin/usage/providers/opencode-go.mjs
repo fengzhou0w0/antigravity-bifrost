@@ -35,7 +35,7 @@ export function createOpenCodeGoProvider(config = {}) {
     kind: 'limits',
     order: config.order ?? 20,
     credentialRefs: ['OPENCODE_GO_API_KEY'],
-    credentialHint: '输入 OpenCode Zen / Go API Key',
+    credentialHint: '复用「提供方与密钥」中 OpenCode Go 的 API Key',
     async read({ credential, http }) {
       let data;
       try {
