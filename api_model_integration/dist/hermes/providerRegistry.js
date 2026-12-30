@@ -69,6 +69,7 @@ exports.HERMES_PROVIDERS = [
     providerDef('nvidia', 'NVIDIA NIM', 'https://integrate.api.nvidia.com/v1', ['NVIDIA_API_KEY'], 'NVIDIA_BASE_URL', 'chat_completions', true, undefined, 'NVIDIA NIM 托管推理目录（Nemotron / GLM / Kimi / MiniMax 等）'),
     providerDef('ollama-cloud', 'Ollama Cloud', 'https://ollama.com/v1', ['OLLAMA_API_KEY'], 'OLLAMA_BASE_URL', 'chat_completions', true, undefined, 'Ollama 官方云端托管模型目录'),
     providerDef('xiaomi', 'Xiaomi MiMo', 'https://api.xiaomimimo.com/v1', ['XIAOMI_API_KEY'], 'XIAOMI_BASE_URL', 'chat_completions', true, undefined, 'MiMo-V2.6 与 Xiaomi 自研系列模型', ['mimo-v2.6-pro', 'mimo-v2.6-flash', 'mimo-v2.6-pro-ultraspeed']),
+    providerDef('opencode-go', 'OpenCode Go', 'https://opencode.ai/zen/go/v1', ['OPENCODE_GO_API_KEY'], 'OPENCODE_GO_BASE_URL', 'chat_completions', true, undefined, 'OpenCode Go 订阅网关（自动注入 x-opencode-session，共用 OPENCODE_GO_API_KEY 查询额度）'),
     providerDef('gemini', 'Google AI Studio', 'https://generativelanguage.googleapis.com/v1beta', ['GOOGLE_API_KEY', 'GEMINI_API_KEY'], 'GEMINI_BASE_URL', 'gemini_native', true, undefined, 'Google AI Studio 原生协议（AIzaSy... 密钥，默认官方接口开箱即用）', GEMINI_STATIC_MODELS),
     providerDef('vertex-express', 'Google Vertex Express', exports.VERTEX_EXPRESS_GLOBAL_TEMPLATE_URL, ['VERTEX_EXPRESS_API_KEY', 'VERTEX_AQ_KEY'], 'VERTEX_EXPRESS_BASE_URL', 'gemini_native', true, undefined, 'Vertex AI Express（AQ. 密钥，将 <PROJECT_ID> 替换为 GCP 项目 ID 即可使用 Gemini 4 全系；仅用 3.8-flash 也可改用无项目短地址）', GEMINI_STATIC_MODELS),
     providerDef('deepseek', 'DeepSeek', 'https://api.deepseek.com/v1', ['DEEPSEEK_API_KEY'], 'DEEPSEEK_BASE_URL', 'chat_completions', true, undefined, 'Direct DeepSeek API（V4.1-Flash / V4-Pro）', ['deepseek-flash', 'deepseek-v4-pro']),
@@ -112,6 +113,9 @@ const PROVIDER_ALIASES = {
     vertex_express: 'vertex-express',
     mimo: 'xiaomi',
     'xiaomi-mimo': 'xiaomi',
+    opencode: 'opencode-go',
+    opencode_go: 'opencode-go',
+    'opencode-zen': 'opencode-go',
     'deep-seek': 'deepseek',
     nim: 'nvidia',
     'nvidia-nim': 'nvidia',
@@ -255,6 +259,7 @@ function isVisionModelCandidate(modelId, apiFormat) {
 }
 exports.SHORT_PROVIDER_TAGS = {
     xiaomi: 'MiMo',
+    'opencode-go': 'Go',
     nvidia: 'NIM',
     'ollama-cloud': 'Ollama',
     ollama: 'Ollama-Local',

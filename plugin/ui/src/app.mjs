@@ -30,6 +30,29 @@ const API_MODES = [
 
 const app = new App({ name: 'AGY Bifrost', version: '2.43.1' }, {});
 
+const USAGE_PREFS_KEY = 'bf-usage-prefs-v1';
+const MIN_USAGE_REFRESH_MS = 300_000;
+
+function loadUsageHiddenSet() {
+  try {
+    const raw = localStorage.getItem(USAGE_PREFS_KEY);
+    if (!raw) return new Set();
+    const parsed = JSON.parse(raw);
+    if (Array.isArray(parsed?.hiddenIds)) return new Set(parsed.hiddenIds.map(String));
+  } catch {
+    // Ignore storage errors in sandboxed iframes.
+  }
+  return new Set();
+}
+
+function saveUsageHiddenSet(hiddenSet) {
+  try {
+    localStorage.setItem(USAGE_PREFS_KEY, JSON.stringify({ hiddenIds: [...hiddenSet] }));
+  } catch {
+    // Ignore storage errors.
+  }
+}
+
 let state = {
   activeTab: 'overview',
   dashboard: null,
@@ -45,6 +68,16 @@ let state = {
   confirmAction: null,
   toastTimer: null,
   subagentSaveSeq: 0,
+  usage: null,
+  usageLoading: false,
+  usageError: '',
+  usageSettingsOpen: false,
+  usageHiddenIds: loadUsageHiddenSet(),
+  usageExpandedDetails: {},
+  usageRefreshTimer: null,
+  usageDraftByKey: {},
+  usageReqSeq: 0,
+  usageCredBusyKey: '',
 };
 
 function el(tag, className = '', text = '') {
@@ -896,6 +929,12 @@ function renderProviders(root) {
         }
         card.append(actRow);
 
+        if (!p.isCustom && (p.providerId === 'xiaomi' || p.scopeKey === 'xiaomi')) {
+          const cookieConfigured = isUsageCredentialConfigured('XIAOMI_MIMO_CONSOLE_COOKIE');
+          card.append(el('div', 'bf-muted', '用量查询凭据（MiMo 用量接口不支持推理 API Key，需单独粘贴控制台 Cookie）：'));
+          card.append(buildCredentialRow('XIAOMI_MIMO_CONSOLE_COOKIE', cookieConfigured, { localOnly: true }));
+        }
+
         // Manual add model ID (for relays without /models)
         const manualRow = el('div', 'bf-row');
         const manualIn = el('input', 'bf-input bf-grow');
@@ -1221,11 +1260,402 @@ function renderSubagents(root) {
   root.append(card);
 }
 
+function formatCountdown(targetMs) {
+  if (!Number.isFinite(targetMs)) return '';
+  const diff = targetMs - Date.now();
+  if (diff <= 0) return '即将重置';
+  const totalMinutes = Math.floor(diff / 60_000);
+  if (totalMinutes < 60) return `${Math.max(1, totalMinutes)} 分钟后`;
+  const hours = Math.floor(totalMinutes / 60);
+  const mins = totalMinutes % 60;
+  if (hours < 24) return mins > 0 ? `${hours} 小时 ${mins} 分后` : `${hours} 小时后`;
+  const days = Math.floor(hours / 24);
+  const remHours = hours % 24;
+  return remHours > 0 ? `${days} 天 ${remHours} 小时后` : `${days} 天后`;
+}
+
+function formatClockTime(epochMs) {
+  if (!Number.isFinite(epochMs)) return '';
+  try {
+    return new Date(epochMs).toLocaleTimeString('zh-CN', { hour12: false, hour: '2-digit', minute: '2-digit', second: '2-digit' });
+  } catch {
+    return '';
+  }
+}
+
+function formatAmount(amount, unit) {
+  if (!Number.isFinite(amount)) return '-';
+  const formatted = Math.abs(amount) >= 1000 ? amount.toLocaleString('zh-CN', { maximumFractionDigits: 2 }) : amount.toFixed(2);
+  if (unit === 'CNY') return `¥${formatted}`;
+  if (unit === 'USD') return `$${formatted}`;
+  return `${formatted} ${unit || ''}`.trim();
+}
+
+function formatCount(value, unit) {
+  if (!Number.isFinite(value)) return '';
+  if (unit === 'USD') return `$${value.toFixed(2)}`;
+  if (unit === 'credit' && value >= 1_000_000_000) return `${(value / 1_000_000_000).toFixed(2)}B`;
+  if (unit === 'credit' && value >= 1_000_000) return `${(value / 1_000_000).toFixed(2)}M`;
+  if (unit === 'credit' && value >= 1_000) return `${(value / 1_000).toFixed(1)}K`;
+  return Number.isInteger(value) ? String(value) : value.toFixed(2);
+}
+
+function levelClassForRemaining(remainingPercent) {
+  if (remainingPercent < 15) return 'err';
+  if (remainingPercent < 40) return 'warn';
+  return 'ok';
+}
+
+function stopUsageAutoRefresh() {
+  if (state.usageRefreshTimer) {
+    clearInterval(state.usageRefreshTimer);
+    state.usageRefreshTimer = null;
+  }
+}
+
+function startUsageAutoRefresh(intervalMs) {
+  stopUsageAutoRefresh();
+  const safeMs = Math.max(MIN_USAGE_REFRESH_MS, Number(intervalMs) || MIN_USAGE_REFRESH_MS);
+  state.usageRefreshTimer = setInterval(() => {
+    if (state.activeTab === 'usage' && !state.usageLoading) {
+      void loadUsage(false);
+    }
+  }, safeMs);
+}
+
+async function loadUsage(force = false) {
+  if (state.usageLoading) return;
+  const seq = (state.usageReqSeq += 1);
+  state.usageLoading = true;
+  state.usageError = '';
+  if (state.activeTab === 'usage') render();
+  try {
+    const data = await callTool('bifrost_get_usage', { force });
+    if (seq !== state.usageReqSeq) return;
+    state.usage = data;
+    if (state.activeTab === 'usage') {
+      startUsageAutoRefresh(data?.refreshIntervalMs);
+    }
+    if (force) showToast('已刷新 API 用量与余额', 'ok', 2000);
+  } catch (err) {
+    if (seq !== state.usageReqSeq) return;
+    state.usageError = err.message || String(err);
+    if (force) showToast(`刷新用量失败：${state.usageError}`, 'err');
+  } finally {
+    if (seq === state.usageReqSeq) {
+      state.usageLoading = false;
+      if (state.activeTab === 'usage') render();
+    }
+  }
+}
+
+const CREDENTIAL_LABELS = {
+  XIAOMI_MIMO_CONSOLE_COOKIE: '小米 MiMo 控制台 Cookie（约 24 小时有效）',
+  OPENCODE_GO_API_KEY: 'OpenCode Go API Key',
+};
+
+function isUsageCredentialConfigured(keyName) {
+  const providers = state.usage?.providers;
+  if (Array.isArray(providers)) {
+    const owner = providers.find((p) => p.editableCredentialKey === keyName);
+    if (owner) return owner.status !== 'unconfigured';
+  }
+  return Boolean(state.dashboard?.usageCredentialStates?.[keyName]);
+}
+
+function setUsageCredentialState(keyName, configured) {
+  if (state.dashboard) {
+    state.dashboard.usageCredentialStates = {
+      ...(state.dashboard.usageCredentialStates || {}),
+      [keyName]: Boolean(configured),
+    };
+  }
+}
+
+function buildCredentialRow(keyName, configured, options = {}) {
+  const localOnly = Boolean(options.localOnly);
+  const busy = state.usageCredBusyKey === keyName;
+  const wrap = el('div', 'bf-usage-limit');
+  wrap.append(
+    el('div', 'bf-usage-sub', `${CREDENTIAL_LABELS[keyName] || keyName} · ${configured ? '已配置' : '未配置'}`),
+  );
+  const rerender = () => {
+    if (localOnly && wrap.parentNode) {
+      wrap.replaceWith(buildCredentialRow(keyName, isUsageCredentialConfigured(keyName), { localOnly: true }));
+    } else {
+      render();
+    }
+  };
+  const row = el('div', 'bf-usage-cred-row');
+  const input = el('input', 'bf-input bf-grow');
+  input.type = 'password';
+  input.autocomplete = 'off';
+  input.disabled = busy;
+  input.value = state.usageDraftByKey[keyName] || '';
+  input.placeholder = `粘贴新的 ${keyName}...`;
+  input.addEventListener('input', () => {
+    state.usageDraftByKey[keyName] = input.value;
+  });
+  const saveBtn = btn(busy ? '处理中...' : '保存', async () => {
+    const val = input.value.trim();
+    if (!val) {
+      showToast('请先输入凭据内容', 'err', 2200);
+      return;
+    }
+    state.usageCredBusyKey = keyName;
+    rerender();
+    try {
+      const seq = (state.usageReqSeq += 1);
+      const res = await callTool('bifrost_save_usage_credential', { key: keyName, value: val });
+      delete state.usageDraftByKey[keyName];
+      setUsageCredentialState(keyName, Boolean(res?.configured ?? true));
+      if (seq === state.usageReqSeq && res?.snapshot) state.usage = res.snapshot;
+      showToast(`已保存 ${keyName}`, 'ok', 2500);
+    } catch (err) {
+      showToast(`保存失败：${err.message}`, 'err');
+    } finally {
+      state.usageCredBusyKey = '';
+      rerender();
+    }
+  }, 'bf-btn bf-btn-primary', busy);
+  const clearBtn = btn('清除', () => {
+    if (state.usageCredBusyKey) return;
+    requestConfirm(`确定清除 .env 中的 ${keyName} 吗？`, async () => {
+      state.usageCredBusyKey = keyName;
+      rerender();
+      try {
+        const seq = (state.usageReqSeq += 1);
+        const res = await callTool('bifrost_save_usage_credential', { key: keyName, clear: true });
+        delete state.usageDraftByKey[keyName];
+        setUsageCredentialState(keyName, false);
+        if (seq === state.usageReqSeq && res?.snapshot) state.usage = res.snapshot;
+        showToast(`已清除 ${keyName}`, 'ok', 2500);
+      } catch (err) {
+        showToast(`清除失败：${err.message}`, 'err');
+      } finally {
+        state.usageCredBusyKey = '';
+        rerender();
+      }
+    });
+  }, 'bf-btn bf-btn-danger', !configured || busy);
+  row.append(input, saveBtn, clearBtn);
+  wrap.append(row);
+  return wrap;
+}
+
+function renderUsageCard(provider) {
+  const card = el('div', `bf-usage-card${provider.status === 'unconfigured' ? ' unconfigured' : ''}`);
+  const head = el('div', 'bf-usage-head');
+  head.append(el('span', 'bf-usage-title', provider.title));
+  const badges = el('div', 'bf-usage-badges');
+  if (Array.isArray(provider.subscriptions)) {
+    for (const sub of provider.subscriptions) {
+      const label = sub.status === 'expired' ? `${sub.type} (已过期)` : sub.type;
+      badges.append(el('span', `bf-pill${sub.status === 'expired' ? ' err' : ' ok'}`, label));
+    }
+  }
+  if (provider.stale) {
+    const stalePill = el('span', 'bf-pill warn', '缓存数据');
+    stalePill.title = provider.error?.message || '本次刷新失败，保留上次成功数据';
+    badges.append(stalePill);
+  } else if (provider.status === 'unconfigured') {
+    badges.append(el('span', 'bf-pill', '未配置'));
+  } else if (provider.status === 'error') {
+    badges.append(el('span', 'bf-pill err', provider.error?.code === 'sessionExpired' ? 'Cookie 已过期' : '读取失败'));
+  }
+  head.append(badges);
+  card.append(head);
+
+  if (Array.isArray(provider.subscriptions)) {
+    for (const sub of provider.subscriptions) {
+      if (Number.isFinite(sub.expiresAt)) {
+        card.append(el('div', 'bf-usage-sub', `套餐到期：${new Date(sub.expiresAt).toLocaleDateString('zh-CN')}（${formatCountdown(sub.expiresAt)}）`));
+      }
+    }
+  }
+
+  if (Array.isArray(provider.balances) && provider.balances.length > 0) {
+    for (const bal of provider.balances) {
+      const row = el('div', 'bf-usage-kv');
+      row.append(
+        el('span', 'bf-usage-kv-label', bal.label),
+        el('span', `bf-usage-kv-val${bal.kind === 'total' ? ' primary' : ''}`, formatAmount(bal.amount, bal.unit)),
+      );
+      card.append(row);
+    }
+  }
+
+  if (Array.isArray(provider.limits) && provider.limits.length > 0) {
+    for (const lim of provider.limits) {
+      const box = el('div', 'bf-usage-limit');
+      const hasRem = Number.isFinite(lim.remainingPercent)
+        ? true
+        : Number.isFinite(lim.usedPercent);
+      const rem = Number.isFinite(lim.remainingPercent)
+        ? lim.remainingPercent
+        : hasRem
+          ? 100 - lim.usedPercent
+          : 0;
+      const cls = hasRem ? levelClassForRemaining(rem) : '';
+      const top = el('div', 'bf-usage-limit-top');
+      top.append(
+        el('span', '', lim.label),
+        el('span', `bf-usage-limit-val ${cls}`, hasRem ? `剩 ${rem.toFixed(rem % 1 === 0 ? 0 : 1)}%` : '-'),
+      );
+      const bar = el('div', 'bf-usage-bar');
+      const fill = el('div', `bf-usage-bar-fill ${cls}`);
+      fill.style.width = hasRem ? `${Math.max(0, Math.min(100, rem))}%` : '0%';
+      bar.append(fill);
+      box.append(top, bar);
+
+      const subParts = [];
+      if (Number.isFinite(lim.used) && Number.isFinite(lim.limit)) {
+        subParts.push(`已用 ${formatCount(lim.used, lim.unit)} / ${formatCount(lim.limit, lim.unit)}`);
+      }
+      if (Number.isFinite(lim.resetsAt)) {
+        subParts.push(`重置：${formatCountdown(lim.resetsAt)}`);
+      }
+      if (subParts.length > 0) {
+        const sub = el('div', 'bf-usage-sub');
+        for (const text of subParts) sub.append(el('span', '', text));
+        box.append(sub);
+      }
+
+      if (Array.isArray(lim.details) && lim.details.length > 0) {
+        const detailKey = `${provider.id}:${lim.key}`;
+        const expanded = Boolean(state.usageExpandedDetails[detailKey]);
+        const toggleBtn = btn(expanded ? '收起明细' : `查看明细 (${lim.details.length})`, () => {
+          state.usageExpandedDetails[detailKey] = !expanded;
+          render();
+        }, 'bf-chip');
+        box.append(toggleBtn);
+        if (expanded) {
+          const list = el('div', 'bf-usage-details');
+          for (const d of lim.details) {
+            const dRow = el('div', 'bf-row-between');
+            const valText = Number.isFinite(d.limit)
+              ? `${formatCount(d.used, d.unit)} / ${formatCount(d.limit, d.unit)}`
+              : formatCount(d.used, d.unit);
+            dRow.append(el('span', '', d.label), el('span', '', valText));
+            list.append(dRow);
+          }
+          box.append(list);
+        }
+      }
+      card.append(box);
+    }
+  }
+
+  if (Array.isArray(provider.billing) && provider.billing.length > 0) {
+    for (const bill of provider.billing) {
+      const cur = bill.current;
+      if (!cur) continue;
+      const isDiscount = Number.isFinite(cur.multiplier) && cur.multiplier < 1;
+      const endText = Number.isFinite(cur.endsAt) ? ` · ${formatCountdown(cur.endsAt)}切换` : '';
+      card.append(el('span', `bf-usage-billing${isDiscount ? ' discount' : ''}`, `${cur.label}${endText}`));
+    }
+  }
+
+  if (provider.status === 'unconfigured') {
+    card.append(el('p', 'bf-muted', provider.credentialHint || `请在 .env 中配置 ${provider.credentialRef || 'API Key'}`));
+    if (provider.editableCredentialKey) {
+      card.append(buildCredentialRow(provider.editableCredentialKey, false));
+    }
+  } else if (provider.status === 'error') {
+    card.append(el('div', 'bf-usage-err', provider.error?.message || '读取失败'));
+    if (provider.editableCredentialKey && provider.error?.code === 'sessionExpired') {
+      card.append(buildCredentialRow(provider.editableCredentialKey, true));
+    }
+  }
+  if (provider.stale && provider.error?.message) {
+    card.append(el('div', 'bf-usage-sub', `上次刷新失败：${provider.error.message}`));
+  }
+
+  return card;
+}
+
+function renderUsage(root) {
+  const toolbarCard = el('div', 'bf-card');
+  const toolbar = el('div', 'bf-usage-toolbar');
+  const meta = el('div', 'bf-usage-meta');
+  const updatedText = state.usage?.generatedAt
+    ? `更新于 ${formatClockTime(state.usage.generatedAt)}`
+    : state.usageLoading
+      ? '正在读取...'
+      : '尚未加载';
+  const intervalMin = Math.max(5, Math.round((state.usage?.refreshIntervalMs || MIN_USAGE_REFRESH_MS) / 60_000));
+  meta.append(el('span', '', updatedText), el('span', '', `· 每 ${intervalMin} 分钟自动刷新`));
+  const actions = el('div', 'bf-row');
+  actions.append(
+    btn(state.usageSettingsOpen ? '收起设置' : '显示与凭据', () => {
+      state.usageSettingsOpen = !state.usageSettingsOpen;
+      render();
+    }),
+    btn(state.usageLoading ? '刷新中...' : '强制刷新', () => void loadUsage(true), 'bf-btn bf-btn-primary', state.usageLoading),
+  );
+  toolbar.append(meta, actions);
+  toolbarCard.append(toolbar);
+
+  const providers = Array.isArray(state.usage?.providers) ? state.usage.providers : [];
+  if (state.usageSettingsOpen) {
+    const checkSection = el('div', 'bf-usage-checks');
+    for (const p of providers) {
+      const label = el('label', 'bf-check');
+      const cb = el('input');
+      cb.type = 'checkbox';
+      cb.checked = !state.usageHiddenIds.has(p.id);
+      cb.addEventListener('change', () => {
+        if (cb.checked) state.usageHiddenIds.delete(p.id);
+        else state.usageHiddenIds.add(p.id);
+        saveUsageHiddenSet(state.usageHiddenIds);
+        render();
+      });
+      label.append(cb, el('span', '', p.title));
+      checkSection.append(label);
+    }
+    toolbarCard.append(el('div', 'bf-muted', '显示开关（保存在本地面板偏好）'), checkSection);
+
+    const editableKeys = Array.isArray(state.usage?.editableCredentialKeys)
+      ? state.usage.editableCredentialKeys
+      : ['XIAOMI_MIMO_CONSOLE_COOKIE', 'OPENCODE_GO_API_KEY'];
+    toolbarCard.append(el('div', 'bf-muted', '独立凭据配置（写入 ~/.gemini/antigravity/.env，保存后立即清空输入框）'));
+    for (const keyName of editableKeys) {
+      const owner = providers.find((p) => p.editableCredentialKey === keyName);
+      const configured = Boolean(owner && owner.status !== 'unconfigured');
+      toolbarCard.append(buildCredentialRow(keyName, configured));
+    }
+  }
+  root.append(toolbarCard);
+
+  if (state.usageError && !state.usage) {
+    root.append(el('div', 'bf-card', state.usageError));
+    return;
+  }
+  if (!state.usage) {
+    root.append(el('div', 'bf-loading', '正在查询各 API 提供方的用量与余额...'));
+    return;
+  }
+
+  const visible = providers.filter((p) => !state.usageHiddenIds.has(p.id));
+  if (visible.length === 0) {
+    root.append(el('div', 'bf-empty', '当前所有提供方均已隐藏，可在「显示与凭据」中重新勾选。'));
+    return;
+  }
+
+  const configured = visible.filter((p) => p.status !== 'unconfigured');
+  const unconfigured = visible.filter((p) => p.status === 'unconfigured');
+  const grid = el('div', 'bf-usage-grid');
+  for (const p of [...configured, ...unconfigured]) {
+    grid.append(renderUsageCard(p));
+  }
+  root.append(grid);
+}
+
 function render() {
   const main = document.getElementById('bf-main');
   if (!main) return;
   main.replaceChildren();
-  if (!state.dashboard) {
+  if (!state.dashboard && state.activeTab !== 'usage') {
     main.append(el('div', 'bf-loading', '正在加载 AGY Bifrost 数据...'));
     return;
   }
@@ -1236,17 +1666,28 @@ function render() {
   else if (state.activeTab === 'models') renderModels(main);
   else if (state.activeTab === 'providers') renderProviders(main);
   else if (state.activeTab === 'subagents') renderSubagents(main);
+  else if (state.activeTab === 'usage') renderUsage(main);
 }
 
 function bindStaticEvents() {
   for (const tabBtn of document.querySelectorAll('.bf-tab')) {
     tabBtn.addEventListener('click', () => {
       hideConfirm();
-      state.activeTab = tabBtn.dataset.tab || 'overview';
+      const nextTab = tabBtn.dataset.tab || 'overview';
+      state.activeTab = nextTab;
+      if (nextTab === 'usage') {
+        if (!state.usage && !state.usageLoading) void loadUsage(false);
+        else startUsageAutoRefresh(state.usage?.refreshIntervalMs);
+      } else {
+        stopUsageAutoRefresh();
+      }
       render();
     });
   }
-  document.getElementById('bf-btn-refresh')?.addEventListener('click', () => void refreshDashboard(true));
+  document.getElementById('bf-btn-refresh')?.addEventListener('click', () => {
+    void refreshDashboard(true);
+    if (state.activeTab === 'usage') void loadUsage(true);
+  });
   document.getElementById('bf-btn-folder')?.addEventListener('click', async () => {
     const folderBtn = document.getElementById('bf-btn-folder');
     if (folderBtn) folderBtn.disabled = true;

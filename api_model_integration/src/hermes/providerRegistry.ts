@@ -121,6 +121,17 @@ export const HERMES_PROVIDERS: readonly HermesProviderDef[] = [
     ['mimo-v2.6-pro', 'mimo-v2.6-flash', 'mimo-v2.6-pro-ultraspeed'],
   ),
   providerDef(
+    'opencode-go',
+    'OpenCode Go',
+    'https://opencode.ai/zen/go/v1',
+    ['OPENCODE_GO_API_KEY'],
+    'OPENCODE_GO_BASE_URL',
+    'chat_completions',
+    true,
+    undefined,
+    'OpenCode Go 订阅网关（自动注入 x-opencode-session，共用 OPENCODE_GO_API_KEY 查询额度）',
+  ),
+  providerDef(
     'gemini',
     'Google AI Studio',
     'https://generativelanguage.googleapis.com/v1beta',
@@ -341,6 +352,9 @@ const PROVIDER_ALIASES: Record<string, string> = {
   vertex_express: 'vertex-express',
   mimo: 'xiaomi',
   'xiaomi-mimo': 'xiaomi',
+  opencode: 'opencode-go',
+  opencode_go: 'opencode-go',
+  'opencode-zen': 'opencode-go',
   'deep-seek': 'deepseek',
   nim: 'nvidia',
   'nvidia-nim': 'nvidia',
@@ -482,6 +496,7 @@ export function isVisionModelCandidate(modelId: string, apiFormat?: ApiFormat): 
 
 export const SHORT_PROVIDER_TAGS: Record<string, string> = {
   xiaomi: 'MiMo',
+  'opencode-go': 'Go',
   nvidia: 'NIM',
   'ollama-cloud': 'Ollama',
   ollama: 'Ollama-Local',

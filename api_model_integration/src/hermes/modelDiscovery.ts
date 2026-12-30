@@ -24,6 +24,11 @@ import {
 import { normalizeGeminiBaseUrl } from './geminiNativeAdapter';
 import { getAnthropicMaxOutput } from './anthropicAdapter';
 import {
+  hasOpenCodeSessionHeader,
+  isOpenCodeSessionHost,
+  OPENCODE_SESSION_HEADER,
+} from '../proxy/opencodeSession';
+import {
   clearRuntimeEffortCapsForUrl,
   EFFORT_LADDER,
   normalizeEffortToken,
@@ -812,6 +817,9 @@ export async function discoverProviderModels(options: DiscoverModelsOptions): Pr
     ...extraHeaders,
     ...(apiKey ? { Authorization: `Bearer ${apiKey}` } : {}),
   };
+  if (isOpenCodeSessionHost(parsedUrl.hostname) && !hasOpenCodeSessionHeader(reqHeaders)) {
+    reqHeaders[OPENCODE_SESSION_HEADER] = 'session-agy-model-discovery';
+  }
 
   for (const candidateBase of baseCandidates) {
     const url = `${candidateBase}/models`;

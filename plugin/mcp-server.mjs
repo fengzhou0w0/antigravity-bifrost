@@ -15,6 +15,12 @@ import {
   runDoctor,
   scheduleDetachedPatchOp,
 } from './ops.mjs';
+import {
+  createUsageTracker,
+  saveUsageCredential,
+  USAGE_CREDENTIAL_WHITELIST,
+} from './usage/index.mjs';
+import { getEnvValue, loadDotEnvMap } from './usage/core.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -71,6 +77,11 @@ export async function buildDashboardSnapshot() {
   const nativeSubagentModels = subagentModels.readNativeSubagentModelGroups(DATA_DIR);
   const patchStatus = await getPatchStatus(REPO_ROOT, DATA_DIR);
   const logs = readRecentProxyLogs(60);
+  const dotEnv = loadDotEnvMap(DATA_DIR);
+  const usageCredentialStates = {};
+  for (const key of USAGE_CREDENTIAL_WHITELIST) {
+    usageCredentialStates[key] = Boolean(getEnvValue(key, dotEnv));
+  }
 
   return {
     version: '2.43.1',
@@ -86,6 +97,7 @@ export async function buildDashboardSnapshot() {
     nativeSubagentModels,
     patchStatus,
     logs,
+    usageCredentialStates,
   };
 }
 
@@ -117,7 +129,42 @@ const PANE_META = {
   },
 };
 
+function formatUsageSummary(snapshot) {
+  const providers = Array.isArray(snapshot?.providers) ? snapshot.providers : [];
+  if (providers.length === 0) return '暂无已注册的用量提供方。';
+  const lines = [];
+  for (const p of providers) {
+    if (p.status === 'unconfigured') continue;
+    if (p.status === 'error') {
+      lines.push(`- ${p.title}：读取失败（${p.error?.message || p.error?.code || 'unknown'}）`);
+      continue;
+    }
+    const parts = [];
+    if (Array.isArray(p.balances) && p.balances.length > 0) {
+      const total = p.balances.find((b) => b.kind === 'total') || p.balances[0];
+      if (Number.isFinite(total?.amount)) {
+        parts.push(`${total.label} ${total.amount.toFixed(2)} ${total.unit}`);
+      }
+    }
+    if (Array.isArray(p.limits) && p.limits.length > 0) {
+      for (const lim of p.limits) {
+        if (Number.isFinite(lim?.remainingPercent)) {
+          parts.push(`${lim.label} 剩 ${lim.remainingPercent.toFixed(0)}%`);
+        }
+      }
+    }
+    if (Array.isArray(p.billing) && p.billing.length > 0) {
+      const b = p.billing[0].current;
+      if (b?.label) parts.push(b.label);
+    }
+    if (p.stale) parts.push('缓存');
+    lines.push(`- ${p.title}：${parts.join(' · ') || '已连接'}`);
+  }
+  return lines.length > 0 ? lines.join('\n') : '当前未配置任何可用用量查询凭据。';
+}
+
 export function createBifrostMcpServer() {
+  const usageTracker = createUsageTracker(DATA_DIR);
   const server = new McpServer(
     { name: 'antigravity-bifrost', version: '2.43.1' },
     { capabilities: { resources: {}, tools: {} } },
@@ -138,7 +185,7 @@ export function createBifrostMcpServer() {
     'open_bifrost_panel',
     {
       title: 'AGY Bifrost',
-      description: '打开 AGY Bifrost 控制面板（模型管理、提供方与密钥、子代理四档路由、体检、更新与一键重启部署）。',
+      description: '打开 AGY Bifrost 控制面板（模型管理、提供方与密钥、子代理四档路由、API 用量与余额、体检、更新与一键重启部署）。',
       inputSchema: {},
       _meta: PANE_META,
     },
@@ -195,7 +242,85 @@ export function createBifrostMcpServer() {
     },
   );
 
+  server.registerTool(
+    'bifrost_usage',
+    {
+      title: '查看 API 用量与余额',
+      description: '只读查询已配置 API 提供方（DeepSeek、智谱 GLM/Z.AI、MiniMax CN、小米 MiMo、OpenCode Go、OpenRouter、Kimi）的剩余额度、账户余额与当前峰谷/活动倍率。',
+      inputSchema: {
+        force: z.boolean().optional(),
+      },
+    },
+    async (args) => {
+      try {
+        const snapshot = await usageTracker.snapshot({ force: args.force === true });
+        return jsonToolResult(formatUsageSummary(snapshot), snapshot);
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        return jsonToolResult(`查询失败：${msg}`, { error: msg }, true);
+      }
+    },
+  );
+
   // ── App-only tools (called exclusively by the side-pane UI) ────────────────
+
+  server.registerTool(
+    'bifrost_get_usage',
+    {
+      title: 'Load usage snapshot',
+      description: 'Load API usage, quotas, balances and billing tiers.',
+      inputSchema: {
+        force: z.boolean().optional(),
+      },
+      _meta: APP_ONLY,
+    },
+    async (args) => {
+      try {
+        const snapshot = await usageTracker.snapshot({ force: args.force === true });
+        return jsonToolResult('ok', snapshot);
+      } catch (err) {
+        return jsonToolResult(
+          err instanceof Error ? err.message : String(err),
+          { error: err instanceof Error ? err.message : String(err) },
+          true,
+        );
+      }
+    },
+  );
+
+  server.registerTool(
+    'bifrost_save_usage_credential',
+    {
+      title: 'Save usage credential',
+      description: 'Save or clear a whitelisted standalone usage credential in .env.',
+      inputSchema: {
+        key: z.enum([...USAGE_CREDENTIAL_WHITELIST]),
+        value: z.string().optional(),
+        clear: z.boolean().optional(),
+      },
+      _meta: APP_ONLY,
+    },
+    async (args) => {
+      try {
+        const result = saveUsageCredential(DATA_DIR, args.key, {
+          value: args.value || '',
+          clear: args.clear === true,
+        });
+        usageTracker.invalidate();
+        const snapshot = await usageTracker.snapshot({ force: true });
+        return jsonToolResult(result.configured ? `已保存 ${args.key}` : `已清除 ${args.key}`, {
+          ...result,
+          snapshot,
+        });
+      } catch (err) {
+        return jsonToolResult(
+          err instanceof Error ? err.message : String(err),
+          { ok: false, error: err instanceof Error ? err.message : String(err) },
+          true,
+        );
+      }
+    },
+  );
 
   server.registerTool(
     'bifrost_get_dashboard',

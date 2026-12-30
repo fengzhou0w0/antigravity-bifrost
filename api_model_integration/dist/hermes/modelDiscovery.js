@@ -50,6 +50,7 @@ const node_crypto_1 = require("node:crypto");
 const providerRegistry_1 = require("./providerRegistry");
 const geminiNativeAdapter_1 = require("./geminiNativeAdapter");
 const anthropicAdapter_1 = require("./anthropicAdapter");
+const opencodeSession_1 = require("../proxy/opencodeSession");
 const reasoningPolicy_1 = require("./reasoningPolicy");
 const ENDPOINT_SUFFIX_RE = /\/(?:chat\/completions|completions|messages|responses)$/i;
 const DEFAULT_TIMEOUT_MS = 10000;
@@ -701,6 +702,9 @@ async function discoverProviderModels(options) {
         ...extraHeaders,
         ...(apiKey ? { Authorization: `Bearer ${apiKey}` } : {}),
     };
+    if ((0, opencodeSession_1.isOpenCodeSessionHost)(parsedUrl.hostname) && !(0, opencodeSession_1.hasOpenCodeSessionHeader)(reqHeaders)) {
+        reqHeaders[opencodeSession_1.OPENCODE_SESSION_HEADER] = 'session-agy-model-discovery';
+    }
     for (const candidateBase of baseCandidates) {
         const url = `${candidateBase}/models`;
         lastProbedUrl = sanitizeUrlForDisplay(url);
