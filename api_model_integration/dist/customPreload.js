@@ -36,6 +36,7 @@ const hermesAPI = {
     toggleModel: (payload) => electron_1.ipcRenderer.invoke('hermes:toggle-model', payload),
     updateModelThinking: (payload) => electron_1.ipcRenderer.invoke('hermes:update-model-thinking', payload),
     saveSubagentRouting: (payload) => electron_1.ipcRenderer.invoke('hermes:save-subagent-routing', payload),
+    getSubagentRoutes: () => electron_1.ipcRenderer.invoke('hermes:get-subagent-routes'),
 };
 const MENDEL_POLLER_CAPTURE_SCRIPT = `(function () {
   try {
@@ -2034,8 +2035,130 @@ window.addEventListener('DOMContentLoaded', () => {
         document.getElementById('agy-custom-models-section')?.remove();
         return;
     }
+    let subagentRoutesCache = {};
+    let subagentRoutesFetchedAt = 0;
+    let subagentRoutesInFlight = false;
+    const SUBAGENT_ROUTE_TOKEN_SUFFIX_RE = /(\s*\([^()]*\/[^()]*\))\s*$/;
+    const SUBAGENT_URL_CONVERSATION_RE = /^\/c\/([0-9a-f-]{36})(?:\/|$)/i;
+    function resolveSubagentChipConversationId(chip) {
+        const direct = chip.getAttribute('data-subagent-id');
+        if (direct)
+            return direct;
+        const ancestorSub = chip.closest('[data-subagent-id]')?.getAttribute('data-subagent-id');
+        if (ancestorSub)
+            return ancestorSub;
+        const ancestorCascade = chip.closest('[data-cascade-id]')?.getAttribute('data-cascade-id');
+        if (ancestorCascade)
+            return ancestorCascade;
+        try {
+            const match = (window.location?.pathname || '').match(SUBAGENT_URL_CONVERSATION_RE);
+            if (match)
+                return match[1];
+        }
+        catch {
+            /* ignore */
+        }
+        return '';
+    }
+    function applySubagentBadgeOverrides(overviewBadges, composerChips) {
+        for (const badge of overviewBadges) {
+            const id = badge.getAttribute('data-subagent-id') || '';
+            const route = id ? subagentRoutesCache[id] : undefined;
+            if (!route)
+                continue;
+            const directSpans = Array.from(badge.children).filter((el) => el.tagName === 'SPAN' && !el.querySelector('svg'));
+            const labelSpan = directSpans.length ? directSpans[directSpans.length - 1] : undefined;
+            if (labelSpan) {
+                if (labelSpan.dataset.bifrostOrigLabel === undefined) {
+                    labelSpan.dataset.bifrostOrigLabel = labelSpan.textContent || '';
+                }
+                if (labelSpan.textContent !== route.shortLabel) {
+                    labelSpan.textContent = route.shortLabel;
+                }
+            }
+            const currentTip = badge.getAttribute('data-pt-tip') || '';
+            const suffixMatch = currentTip.match(SUBAGENT_ROUTE_TOKEN_SUFFIX_RE);
+            const suffix = suffixMatch ? suffixMatch[1] : '';
+            const nextTip = `${route.displayName} [实际路由]${suffix}`;
+            if (currentTip !== nextTip) {
+                if (badge.dataset.bifrostOrigTip === undefined) {
+                    badge.dataset.bifrostOrigTip = currentTip;
+                }
+                badge.setAttribute('data-pt-tip', nextTip);
+            }
+            if (badge.getAttribute('data-bifrost-routed') !== route.modelName) {
+                badge.setAttribute('data-bifrost-routed', route.modelName);
+            }
+        }
+        for (const chip of composerChips) {
+            const id = resolveSubagentChipConversationId(chip);
+            const route = id ? subagentRoutesCache[id] : undefined;
+            if (!route)
+                continue;
+            if (chip.dataset.bifrostOrigLabel === undefined) {
+                chip.dataset.bifrostOrigLabel = chip.textContent || '';
+            }
+            if (chip.textContent !== route.shortLabel) {
+                chip.textContent = route.shortLabel;
+            }
+            const currentTip = chip.getAttribute('data-pt-tip') || '';
+            const nextTip = `${route.displayName} [实际路由]`;
+            if (currentTip !== nextTip) {
+                if (chip.dataset.bifrostOrigTip === undefined) {
+                    chip.dataset.bifrostOrigTip = currentTip;
+                }
+                chip.setAttribute('data-pt-tip', nextTip);
+            }
+            if (chip.getAttribute('data-bifrost-routed') !== route.modelName) {
+                chip.setAttribute('data-bifrost-routed', route.modelName);
+            }
+        }
+    }
+    function syncSubagentBadges() {
+        const overviewBadges = document.querySelectorAll('button[data-testid="agy-subagent-badge"][data-subagent-id]');
+        const composerChips = document.querySelectorAll('[data-testid="agy-subagent-model-chip"]');
+        if (!overviewBadges.length && !composerChips.length)
+            return;
+        applySubagentBadgeOverrides(overviewBadges, composerChips);
+        const now = Date.now();
+        let hasUnknownId = false;
+        for (const badge of overviewBadges) {
+            const id = badge.getAttribute('data-subagent-id') || '';
+            if (id && !(id in subagentRoutesCache)) {
+                hasUnknownId = true;
+                break;
+            }
+        }
+        if (!hasUnknownId) {
+            for (const chip of composerChips) {
+                const id = resolveSubagentChipConversationId(chip);
+                if (id && !(id in subagentRoutesCache)) {
+                    hasUnknownId = true;
+                    break;
+                }
+            }
+        }
+        const elapsed = now - subagentRoutesFetchedAt;
+        const shouldFetch = !subagentRoutesInFlight && ((hasUnknownId && elapsed > 1000) || elapsed > 3000);
+        if (!shouldFetch || typeof hermesAPI.getSubagentRoutes !== 'function')
+            return;
+        subagentRoutesInFlight = true;
+        void Promise.resolve(hermesAPI.getSubagentRoutes())
+            .then((res) => {
+            subagentRoutesFetchedAt = Date.now();
+            if (res && res.success && res.routes && typeof res.routes === 'object') {
+                subagentRoutesCache = res.routes;
+                applySubagentBadgeOverrides(document.querySelectorAll('button[data-testid="agy-subagent-badge"][data-subagent-id]'), document.querySelectorAll('[data-testid="agy-subagent-model-chip"]'));
+            }
+        })
+            .catch(() => undefined)
+            .finally(() => {
+            subagentRoutesInFlight = false;
+        });
+    }
     function setupInjectionObserver() {
         injectCustomModelsSection();
+        syncSubagentBadges();
         if (!document.body)
             return;
         let pending;
@@ -2045,6 +2168,7 @@ window.addEventListener('DOMContentLoaded', () => {
             pending = setTimeout(() => {
                 pending = undefined;
                 injectCustomModelsSection();
+                syncSubagentBadges();
             }, 150);
         });
         observer.observe(document.body, {
@@ -2052,7 +2176,7 @@ window.addEventListener('DOMContentLoaded', () => {
             subtree: true,
             characterData: true,
             attributes: true,
-            attributeFilter: ['hidden', 'aria-hidden', 'class', 'style', 'data-state'],
+            attributeFilter: ['hidden', 'aria-hidden', 'class', 'style', 'data-state', 'data-pt-tip', 'data-subagent-id'],
         });
         // Preserve runtime revert-button anti-deadlock protection:
         // stop active generation before opening revert modal so PENDING/GENERATING steps settle cleanly.

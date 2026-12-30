@@ -851,4 +851,26 @@ describe('subagent routing at the common Gemini boundary', () => {
     };
     expect(() => bridge.prepareRequest(body, resolve)).toThrow(/initial child prompt/);
   });
+
+  it('exposes read-only route bindings and notifies bind listener without leaking tokens', () => {
+    const bridge = new SubagentRoutingBridge({ now: () => 12345 });
+    const events: Array<{ conversationId: string; modelName: string; selector?: string; updatedAt: number }> = [];
+    bridge.setOnBindListener((entry) => {
+      events.push(entry);
+      throw new Error('listener failure must not break routing');
+    });
+    const emitted = spawn(bridge, ['custom-a']);
+    bridge.prepareRequest(child(prompt(emitted), 'child-ui-1'), resolve);
+    expect(events).toEqual([
+      { conversationId: 'child-ui-1', modelName: 'custom-a', selector: 'custom-a', updatedAt: 12345 },
+    ]);
+    const snapshot = bridge.listRouteBindings();
+    expect(snapshot).toEqual([
+      { conversationId: 'child-ui-1', modelName: 'custom-a', selector: 'custom-a', updatedAt: 12345 },
+    ]);
+    expect(JSON.stringify(snapshot)).not.toContain('antigravity-subagent-route');
+    expect('token' in snapshot[0]).toBe(false);
+    bridge.clear();
+    expect(bridge.listRouteBindings()).toEqual([]);
+  });
 });

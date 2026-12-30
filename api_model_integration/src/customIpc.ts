@@ -31,7 +31,12 @@ import { discoverProviderModels } from './hermes/modelDiscovery';
 import { canonicalApiMode, type HermesApiMode } from './hermes/providerRegistry';
 import type { OrchestratorRoleIds } from './proxy/modelCatalog';
 import { nativeCatalogCapabilities, nativeModelExperiments } from './proxy/modelUtils';
-import { readNativeSubagentModelGroups } from './proxy/subagentModels';
+import {
+  readNativeSubagentModelGroups,
+  readSubagentRouteLabels,
+  recordPersistedSubagentRoute,
+} from './proxy/subagentModels';
+import { subagentRouting } from './proxy/subagentRouting';
 
 export interface LiveRefreshResult {
   attempted: boolean;
@@ -1066,6 +1071,10 @@ function asRecord(value: unknown): Record<string, unknown> {
 export function registerCustomModelHandlers(): void {
   const dataDir = getDataDirectory();
 
+  subagentRouting.setOnBindListener?.((entry) => {
+    recordPersistedSubagentRoute(dataDir, entry);
+  });
+
   ipcMain.handle('storage:get-custom-models', async () => {
     return buildSnapshotPayload(dataDir).enrichedModels;
   });
@@ -1242,6 +1251,17 @@ export function registerCustomModelHandlers(): void {
       return { success: true, subagentRouting: getSubagentRoutingConfig(dataDir) };
     } catch (error) {
       return { success: false, error: error instanceof Error ? error.message : String(error) };
+    }
+  });
+
+  ipcMain.handle('hermes:get-subagent-routes', async () => {
+    try {
+      const snapshot = loadHermesModels(dataDir);
+      const live = typeof subagentRouting.listRouteBindings === 'function' ? subagentRouting.listRouteBindings() : [];
+      const routes = readSubagentRouteLabels(dataDir, live, snapshot.redactedModels);
+      return { success: true, routes };
+    } catch (error) {
+      return { success: false, routes: {}, error: error instanceof Error ? error.message : String(error) };
     }
   });
 

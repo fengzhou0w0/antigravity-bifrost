@@ -207,6 +207,24 @@ class SubagentRoutingBridge {
         if (this.ttlMs <= 0 || this.maxEntries < 1)
             throw new Error('Invalid subagent routing cache limits.');
     }
+    setOnBindListener(listener) {
+        this.onBind = listener;
+    }
+    listRouteBindings() {
+        this.prune();
+        const entries = [];
+        for (const [scope, binding] of this.bindings) {
+            if (!scope.startsWith('conversation:'))
+                continue;
+            entries.push({
+                conversationId: scope.slice('conversation:'.length),
+                modelName: binding.modelName,
+                selector: this.markers.get(binding.token)?.selector,
+                updatedAt: binding.touched,
+            });
+        }
+        return entries;
+    }
     clear() {
         this.calls.clear();
         this.markers.clear();
@@ -266,10 +284,24 @@ class SubagentRoutingBridge {
     }
     bind(scope, token) {
         const intent = this.validateBinding(scope, token);
+        const now = this.now();
         intent.childScope = scope;
-        intent.touched = this.now();
+        intent.touched = now;
         this.expiredScopes.delete(scope);
-        this.bindings.set(scope, { token, modelName: intent.modelName, touched: this.now() });
+        this.bindings.set(scope, { token, modelName: intent.modelName, touched: now });
+        if (this.onBind && scope.startsWith('conversation:')) {
+            try {
+                this.onBind({
+                    conversationId: scope.slice('conversation:'.length),
+                    modelName: intent.modelName,
+                    selector: intent.selector,
+                    updatedAt: now,
+                });
+            }
+            catch {
+                // Never allow UI metadata persistence errors to break routing.
+            }
+        }
     }
     prepareRequest(body, resolve) {
         this.prune();

@@ -62,6 +62,13 @@ export interface SubagentRoutingContext {
   policy?: SubagentRoutingPolicy;
 }
 
+export interface SubagentRouteEntry {
+  conversationId: string;
+  modelName: string;
+  selector?: string;
+  updatedAt: number;
+}
+
 interface SpawnIntent {
   selector?: string;
   modelName?: string;
@@ -251,12 +258,32 @@ export class SubagentRoutingBridge {
   private readonly ttlMs: number;
   private readonly maxEntries: number;
   private readonly now: () => number;
+  private onBind?: (entry: SubagentRouteEntry) => void;
 
   constructor(options: { ttlMs?: number; maxEntries?: number; now?: () => number } = {}) {
     this.ttlMs = options.ttlMs ?? 60 * 60 * 1000;
     this.maxEntries = options.maxEntries ?? 4096;
     this.now = options.now ?? Date.now;
     if (this.ttlMs <= 0 || this.maxEntries < 1) throw new Error('Invalid subagent routing cache limits.');
+  }
+
+  setOnBindListener(listener?: (entry: SubagentRouteEntry) => void): void {
+    this.onBind = listener;
+  }
+
+  listRouteBindings(): SubagentRouteEntry[] {
+    this.prune();
+    const entries: SubagentRouteEntry[] = [];
+    for (const [scope, binding] of this.bindings) {
+      if (!scope.startsWith('conversation:')) continue;
+      entries.push({
+        conversationId: scope.slice('conversation:'.length),
+        modelName: binding.modelName,
+        selector: this.markers.get(binding.token)?.selector,
+        updatedAt: binding.touched,
+      });
+    }
+    return entries;
   }
 
   clear(): void {
@@ -326,10 +353,23 @@ export class SubagentRoutingBridge {
 
   private bind(scope: string, token: string): void {
     const intent = this.validateBinding(scope, token);
+    const now = this.now();
     intent.childScope = scope;
-    intent.touched = this.now();
+    intent.touched = now;
     this.expiredScopes.delete(scope);
-    this.bindings.set(scope, { token, modelName: intent.modelName, touched: this.now() });
+    this.bindings.set(scope, { token, modelName: intent.modelName, touched: now });
+    if (this.onBind && scope.startsWith('conversation:')) {
+      try {
+        this.onBind({
+          conversationId: scope.slice('conversation:'.length),
+          modelName: intent.modelName,
+          selector: intent.selector,
+          updatedAt: now,
+        });
+      } catch {
+        // Never allow UI metadata persistence errors to break routing.
+      }
+    }
   }
 
   prepareRequest(

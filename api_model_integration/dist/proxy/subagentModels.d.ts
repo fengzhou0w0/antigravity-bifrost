@@ -11,6 +11,35 @@ export interface NativeSubagentModelGroup {
     familyLabel: string;
     levels: SubagentModelLevelOption[];
 }
+export interface SubagentRouteLabel {
+    modelName: string;
+    displayName: string;
+    shortLabel: string;
+    selector?: string;
+    updatedAt: number;
+}
+export declare function formatSubagentRouteLabel(modelName: string, customModels: ReadonlyArray<{
+    name: string;
+    displayName?: string;
+}>, nativeCatalog?: unknown): {
+    displayName: string;
+    shortLabel: string;
+};
+export declare function recordPersistedSubagentRoute(dataDirectory: string, entry: {
+    conversationId: string;
+    modelName: string;
+    selector?: string;
+    updatedAt: number;
+}, maxEntries?: number): void;
+export declare function readSubagentRouteLabels(dataDirectory: string, liveEntries: ReadonlyArray<{
+    conversationId: string;
+    modelName: string;
+    selector?: string;
+    updatedAt: number;
+}>, customModels: ReadonlyArray<{
+    name: string;
+    displayName?: string;
+}>): Record<string, SubagentRouteLabel>;
 /** Extract all valid official model IDs present in a cached native catalog snapshot. */
 export declare function extractNativeSubagentModelIds(catalog: unknown): Set<string>;
 /** Parse a `native:<catalogModelId>` subagent selector, returning the bare official model ID if valid. */

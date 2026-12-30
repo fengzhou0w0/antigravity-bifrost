@@ -28,6 +28,12 @@ export interface SubagentRoutingContext {
     /** Optional global subagent routing policy from `hermes_models.yaml`. */
     policy?: SubagentRoutingPolicy;
 }
+export interface SubagentRouteEntry {
+    conversationId: string;
+    modelName: string;
+    selector?: string;
+    updatedAt: number;
+}
 /**
  * Bridge the IDE's fixed subagent tiers at the common Gemini boundary. Provider
  * translators never own this state: history can switch providers at any turn.
@@ -43,11 +49,14 @@ export declare class SubagentRoutingBridge {
     private readonly ttlMs;
     private readonly maxEntries;
     private readonly now;
+    private onBind?;
     constructor(options?: {
         ttlMs?: number;
         maxEntries?: number;
         now?: () => number;
     });
+    setOnBindListener(listener?: (entry: SubagentRouteEntry) => void): void;
+    listRouteBindings(): SubagentRouteEntry[];
     clear(): void;
     private prune;
     private requireMarker;

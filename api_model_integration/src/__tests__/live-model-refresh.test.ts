@@ -57,7 +57,17 @@ function loadCustomIpc(options: {
     './proxy/modelCatalog': modelCatalog,
     './proxy/modelUtils': modelUtils,
     './proxy/googlePassthrough': googlePassthrough,
-    './proxy/subagentModels': { readNativeSubagentModelGroups: () => [] },
+    './proxy/subagentModels': {
+      readNativeSubagentModelGroups: () => [],
+      readSubagentRouteLabels: () => ({}),
+      recordPersistedSubagentRoute: () => undefined,
+    },
+    './proxy/subagentRouting': {
+      subagentRouting: {
+        setOnBindListener: () => undefined,
+        listRouteBindings: () => [],
+      },
+    },
   };
   const mod = { exports: {} as Record<string, unknown> };
   runInNewContext(customIpcCompiled, {

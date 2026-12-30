@@ -1,7 +1,22 @@
-import { describe, expect, it } from 'vitest';
+import * as fs from 'node:fs';
+import { tmpdir } from 'node:os';
+import * as path from 'node:path';
+import { afterEach, describe, expect, it } from 'vitest';
 import type { CustomModel } from '../proxy';
 import { catalogModelSlug, localModelSlug } from '../proxy/modelCatalog';
-import { resolveConfiguredSubagentModel } from '../proxy/subagentModels';
+import {
+  formatSubagentRouteLabel,
+  readSubagentRouteLabels,
+  recordPersistedSubagentRoute,
+  resolveConfiguredSubagentModel,
+} from '../proxy/subagentModels';
+
+const tempDirs: string[] = [];
+afterEach(() => {
+  for (const dir of tempDirs.splice(0)) {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
 
 const model = (name: string, enabled = true): CustomModel => ({
   name,
@@ -57,5 +72,70 @@ describe('configured subagent model selection', () => {
     expect(resolveConfiguredSubagentModel(models, localModelSlug(disabled))).toBeUndefined();
     disabled.enabled = true;
     expect(resolveConfiguredSubagentModel(models, disabled.name)).toBe(disabled);
+  });
+});
+
+describe('subagent route labels and persistence', () => {
+  it('formats compact short labels for official, custom, provider-prefixed, and very long model names', () => {
+    const customModels = [
+      { name: 'models/hermes/u-1/glm-5.4@medium', displayName: 'GLM 5.4 (Medium)' },
+      { name: 'models/hermes/u-1/mimo@high', displayName: 'Xiaomi MiMo · mimo-v2.6-pro (High)' },
+      { name: 'models/hermes/u-1/long@xhigh', displayName: 'Super Long Relay Model Name (XHigh)' },
+    ];
+    const catalog = { models: { 'gemini-helium-medium': { displayName: 'Gemini Helium (Medium)' } } };
+
+    expect(formatSubagentRouteLabel('native:gemini-helium-medium', customModels, catalog)).toEqual({
+      displayName: 'Gemini Helium (Medium)',
+      shortLabel: 'Helium·M',
+    });
+    expect(formatSubagentRouteLabel('native:gemini-helium-xhigh', customModels, {})).toEqual({
+      displayName: 'Gemini Helium (XHigh)',
+      shortLabel: 'Helium·XH',
+    });
+    expect(formatSubagentRouteLabel('models/hermes/u-1/glm-5.4@medium', customModels, catalog)).toEqual({
+      displayName: 'GLM 5.4 (Medium)',
+      shortLabel: 'GLM 5.4·M',
+    });
+    expect(formatSubagentRouteLabel('models/hermes/u-1/mimo@high', customModels, catalog)).toEqual({
+      displayName: 'Xiaomi MiMo · mimo-v2.6-pro (High)',
+      shortLabel: 'mimo-v2.6-pro·H',
+    });
+    const longLabel = formatSubagentRouteLabel('models/hermes/u-1/long@xhigh', customModels, catalog);
+    expect(longLabel.shortLabel.endsWith('…·XH')).toBe(true);
+    expect(longLabel.shortLabel.length).toBeLessThanOrEqual(20);
+  });
+
+  it('persists bounded route labels and prefers live bindings when reading', () => {
+    const dir = fs.mkdtempSync(path.join(tmpdir(), 'agy-route-labels-'));
+    tempDirs.push(dir);
+    fs.writeFileSync(
+      path.join(dir, 'last_native_catalog.json'),
+      JSON.stringify({ models: { 'gemini-helium-medium': { displayName: 'Gemini Helium (Medium)' } } }),
+      'utf8',
+    );
+    recordPersistedSubagentRoute(
+      dir,
+      { conversationId: 'old-1', modelName: 'models/hermes/u-1/glm-5.4@medium', selector: 'pro', updatedAt: 10 },
+      2,
+    );
+    recordPersistedSubagentRoute(
+      dir,
+      { conversationId: 'keep-2', modelName: 'native:gemini-helium-medium', selector: 'inherit', updatedAt: 20 },
+      2,
+    );
+    recordPersistedSubagentRoute(
+      dir,
+      { conversationId: 'keep-3', modelName: 'models/hermes/u-1/glm-5.4@medium', selector: 'pro', updatedAt: 30 },
+      2,
+    );
+
+    const labels = readSubagentRouteLabels(
+      dir,
+      [{ conversationId: 'keep-2', modelName: 'models/hermes/u-1/glm-5.4@medium', selector: 'pro', updatedAt: 99 }],
+      [{ name: 'models/hermes/u-1/glm-5.4@medium', displayName: 'GLM 5.4 (Medium)' }],
+    );
+    expect(labels['old-1']).toBeUndefined();
+    expect(labels['keep-2']).toMatchObject({ shortLabel: 'GLM 5.4·M', displayName: 'GLM 5.4 (Medium)', updatedAt: 99 });
+    expect(labels['keep-3']).toMatchObject({ shortLabel: 'GLM 5.4·M', selector: 'pro', updatedAt: 30 });
   });
 });

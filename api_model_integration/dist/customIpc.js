@@ -54,6 +54,7 @@ const modelDiscovery_1 = require("./hermes/modelDiscovery");
 const providerRegistry_1 = require("./hermes/providerRegistry");
 const modelUtils_1 = require("./proxy/modelUtils");
 const subagentModels_1 = require("./proxy/subagentModels");
+const subagentRouting_1 = require("./proxy/subagentRouting");
 /**
  * Bounded retry schedule for the cold-start Orchestrator/Executor role sync.
  *
@@ -1015,6 +1016,9 @@ function asRecord(value) {
 }
 function registerCustomModelHandlers() {
     const dataDir = getDataDirectory();
+    subagentRouting_1.subagentRouting.setOnBindListener?.((entry) => {
+        (0, subagentModels_1.recordPersistedSubagentRoute)(dataDir, entry);
+    });
     electron_1.ipcMain.handle('storage:get-custom-models', async () => {
         return buildSnapshotPayload(dataDir).enrichedModels;
     });
@@ -1186,6 +1190,17 @@ function registerCustomModelHandlers() {
         }
         catch (error) {
             return { success: false, error: error instanceof Error ? error.message : String(error) };
+        }
+    });
+    electron_1.ipcMain.handle('hermes:get-subagent-routes', async () => {
+        try {
+            const snapshot = (0, configLoader_1.loadHermesModels)(dataDir);
+            const live = typeof subagentRouting_1.subagentRouting.listRouteBindings === 'function' ? subagentRouting_1.subagentRouting.listRouteBindings() : [];
+            const routes = (0, subagentModels_1.readSubagentRouteLabels)(dataDir, live, snapshot.redactedModels);
+            return { success: true, routes };
+        }
+        catch (error) {
+            return { success: false, routes: {}, error: error instanceof Error ? error.message : String(error) };
         }
     });
     electron_1.ipcMain.handle('hermes:save-subagent-routing', async (_event, rawInput) => {
