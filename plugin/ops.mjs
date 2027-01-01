@@ -11,6 +11,21 @@ export function resolveDataDir() {
   return path.join(os.homedir(), '.gemini', 'antigravity');
 }
 
+export function resolveDeployBackupEnv(dataDir = resolveDataDir()) {
+  if (process.env.ANTIGRAVITY_PATCH_BACKUP_DIR) {
+    return { ANTIGRAVITY_PATCH_BACKUP_DIR: process.env.ANTIGRAVITY_PATCH_BACKUP_DIR };
+  }
+  try {
+    const realDataDir = fs.realpathSync(dataDir);
+    if (path.resolve(realDataDir).toLowerCase() !== path.resolve(dataDir).toLowerCase()) {
+      return { ANTIGRAVITY_PATCH_BACKUP_DIR: path.join(realDataDir, 'patch-backups') };
+    }
+  } catch {
+    // Let deploy.mjs report missing or invalid directories.
+  }
+  return {};
+}
+
 export function resolveOpsDir(dataDir = resolveDataDir()) {
   return path.join(dataDir, 'bifrost-ops');
 }
@@ -124,6 +139,7 @@ export async function getPatchStatus(repoRoot, dataDir = resolveDataDir()) {
   const checkRes = await runCmd(process.execPath, ['scripts/deploy.mjs', '--check'], {
     cwd: integrationDir,
     timeout: 15000,
+    env: resolveDeployBackupEnv(dataDir),
   });
   const combined = `${checkRes.stdout}\n${checkRes.stderr}`.trim();
   const backupDir = path.join(dataDir, 'patch-backups');
@@ -259,6 +275,7 @@ export async function pullAndBuild(repoRoot) {
   const checkRes = await runCmd(process.execPath, ['scripts/deploy.mjs', '--check'], {
     cwd: integrationDir,
     timeout: 15000,
+    env: resolveDeployBackupEnv(),
   });
   if (!checkRes.ok) {
     return {
@@ -270,9 +287,10 @@ export async function pullAndBuild(repoRoot) {
   return { ok: true, updated: update.behind > 0, headBefore: update.headShort, remote: update.remoteShort };
 }
 
-export function buildWindowsHelperScript({ mode, integrationDir, resourcesDir, exePath, logPath, resultPath, nodePath }) {
+export function buildWindowsHelperScript({ mode, integrationDir, resourcesDir, exePath, logPath, resultPath, nodePath, backupDir }) {
   const deployArgs = mode === 'restore' ? "scripts/deploy.mjs --restore" : "scripts/deploy.mjs";
   const asarPath = resourcesDir ? path.join(resourcesDir, 'app.asar') : '';
+  const backupEnvLine = backupDir ? `\n$env:ANTIGRAVITY_PATCH_BACKUP_DIR = '${String(backupDir).replace(/'/g, "''")}'` : '';
   return `$ErrorActionPreference = 'Continue'
 $logPath = '${logPath.replace(/'/g, "''")}'
 $resultPath = '${resultPath.replace(/'/g, "''")}'
@@ -280,7 +298,7 @@ $integrationDir = '${integrationDir.replace(/'/g, "''")}'
 $asarPath = '${asarPath.replace(/'/g, "''")}'
 $exePath = '${(exePath || '').replace(/'/g, "''")}'
 $nodePath = '${nodePath.replace(/'/g, "''")}'
-$mode = '${mode}'
+$mode = '${mode}'${backupEnvLine}
 
 "=== AGY Bifrost $mode started $(Get-Date -Format o) ===" | Set-Content -Path $logPath -Encoding UTF8
 Start-Sleep -Milliseconds 1500
@@ -400,8 +418,9 @@ function shQuote(value) {
   return `'${String(value ?? '').replace(/'/g, `'\\''`)}'`;
 }
 
-export function buildPosixHelperScript({ platform, mode, integrationDir, exePath, logPath, resultPath, nodePath }) {
+export function buildPosixHelperScript({ platform, mode, integrationDir, exePath, logPath, resultPath, nodePath, backupDir }) {
   const deployFlag = mode === 'restore' ? ' --restore' : '';
+  const backupEnvLine = backupDir ? `\nexport ANTIGRAVITY_PATCH_BACKUP_DIR=${shQuote(backupDir)}` : '';
   const quitBlock =
     platform === 'darwin'
       ? `osascript -e 'tell application "Antigravity" to quit' >/dev/null 2>&1 || true
@@ -436,7 +455,7 @@ RESULT_PATH=${shQuote(resultPath)}
 INTEGRATION_DIR=${shQuote(integrationDir)}
 EXE_PATH=${shQuote(exePath || '')}
 NODE_BIN=${shQuote(nodePath)}
-MODE=${shQuote(mode)}
+MODE=${shQuote(mode)}${backupEnvLine}
 
 sleep 1.5
 printf '=== AGY Bifrost %s started %s ===\\n' "$MODE" "$(date -u +"%Y-%m-%dT%H:%M:%SZ")" > "$LOG_PATH"
@@ -512,10 +531,14 @@ export async function scheduleDetachedPatchOp(repoRoot, mode, options = {}) {
     }
   }
 
+  const deployBackupEnv = resolveDeployBackupEnv(dataDir);
+  const backupDir = deployBackupEnv.ANTIGRAVITY_PATCH_BACKUP_DIR;
+
   if (mode === 'deploy') {
     const checkRes = await runCmd(process.execPath, ['scripts/deploy.mjs', '--check'], {
       cwd: integrationDir,
       timeout: 15000,
+      env: deployBackupEnv,
     });
     if (!checkRes.ok) {
       return {
@@ -548,6 +571,7 @@ export async function scheduleDetachedPatchOp(repoRoot, mode, options = {}) {
       logPath,
       resultPath,
       nodePath: process.execPath,
+      backupDir,
     });
     fs.writeFileSync(scriptPath, script, 'utf8');
     const launch = await launchWindowsDetachedScript(scriptPath);
@@ -567,6 +591,7 @@ export async function scheduleDetachedPatchOp(repoRoot, mode, options = {}) {
       logPath,
       resultPath,
       nodePath: process.execPath,
+      backupDir,
     });
     fs.writeFileSync(scriptPath, script, { encoding: 'utf8', mode: 0o700 });
     fs.chmodSync(scriptPath, 0o700);

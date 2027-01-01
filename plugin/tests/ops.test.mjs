@@ -10,6 +10,7 @@ import {
   buildWindowsHelperScript,
   launchWindowsDetachedScript,
   redactLogLine,
+  resolveDeployBackupEnv,
   runDoctor,
   scheduleDetachedPatchOp,
 } from '../ops.mjs';
@@ -111,8 +112,29 @@ describe('plugin/ops', () => {
       logPath: 'C:\\tmp\\last-op.log',
       resultPath: 'C:\\tmp\\last-op.json',
       nodePath: 'C:\\Program Files\\nodejs\\node.exe',
+      backupDir: 'D:\\AntigravityData\\antigravity\\patch-backups',
     });
     assert.ok(restoreScript.includes('scripts/deploy.mjs --restore 2>&1'));
+    assert.ok(restoreScript.includes("$env:ANTIGRAVITY_PATCH_BACKUP_DIR = 'D:\\AntigravityData\\antigravity\\patch-backups'"));
+  });
+
+  it('resolves real backup dir when dataDir traverses a symlink or junction', () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'bifrost-ops-link-'));
+    const realDir = path.join(tmp, 'real');
+    const linkDir = path.join(tmp, 'link');
+    const prev = process.env.ANTIGRAVITY_PATCH_BACKUP_DIR;
+    try {
+      delete process.env.ANTIGRAVITY_PATCH_BACKUP_DIR;
+      fs.mkdirSync(realDir, { recursive: true });
+      fs.symlinkSync(realDir, linkDir, process.platform === 'win32' ? 'junction' : 'dir');
+      assert.deepEqual(resolveDeployBackupEnv(realDir), {});
+      const env = resolveDeployBackupEnv(linkDir);
+      assert.equal(env.ANTIGRAVITY_PATCH_BACKUP_DIR, path.join(fs.realpathSync(realDir), 'patch-backups'));
+    } finally {
+      if (prev === undefined) delete process.env.ANTIGRAVITY_PATCH_BACKUP_DIR;
+      else process.env.ANTIGRAVITY_PATCH_BACKUP_DIR = prev;
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
   });
 
   it('launches a detached Windows PowerShell helper script in a spaced path', { skip: process.platform !== 'win32' }, async () => {
